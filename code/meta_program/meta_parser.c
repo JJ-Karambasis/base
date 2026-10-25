@@ -168,7 +168,8 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		String_Lit("META_IS_PARENT"),
 		String_Lit("META_IS_NOT_PARENT"),
 		String_Lit("META_IS_BASE"),
-		String_Lit("META_IS_NOT_BASE")
+		String_Lit("META_IS_NOT_BASE"),
+		String_Lit("META_TYPE_HAS_TAG_VALUE")
 	};
 	meta_predicate Predicates[] = {
 		META_CONTAINS_TAG_PREDICATE,
@@ -188,7 +189,8 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		META_IS_PARENT_PREDICATE,
 		META_IS_NOT_PARENT_PREDICATE,
 		META_IS_BASE_PREDICATE,
-		META_IS_NOT_BASE_PREDICATE
+		META_IS_NOT_BASE_PREDICATE,
+		META_TYPE_HAS_TAG_VALUE_PREDICATE
 	};
 	Static_Assert(Array_Count(Predicates) == Array_Count(PredicatesStr));
 	Static_Assert(Array_Count(Predicates) == META_PREDICATE_COUNT);
@@ -557,6 +559,26 @@ function b32 Meta_Try_Get_Struct_Tag_Value(meta_parser* Parser, string Type, str
 	return true;
 }
 
+function b32 Meta_Type_Has_Tag_Value(meta_parser* Parser, string Type, string TagName) {
+	string Base = Meta_Strip_One_Pointer(Type);
+	if (String_Is_Empty(Base)) return false;
+
+	meta_struct_type* Struct = NULL;
+	if (!Meta_Parser_Is_Struct(Parser, Base, &Struct)) return false;
+
+	meta_tag* Tag = Meta_Find_Tag(&Struct->Tags, TagName);
+	if (!Tag || !Tag->Values.First) return false;
+	return !String_Is_Empty(Tag->Values.First->Value);
+}
+
+function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Type_Has_Tag_Value_Predicate) {
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_TYPE_HAS_TAG_VALUE expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	return Meta_Type_Has_Tag_Value(Parser, Parameters.First->String, Parameters.First->Next->String);
+}
+
 function meta_parser_predicate_func* Meta_Parser_Get_Predicate(string PredicateName) {
 	meta_predicate Predicate = (meta_predicate)-1;
 	if (!Hashmap_Find(&G_MetaPredicatesMap, &PredicateName, &Predicate)) {
@@ -581,7 +603,8 @@ function meta_parser_predicate_func* Meta_Parser_Get_Predicate(string PredicateN
 		Meta_Parser_Contains_Is_Parent_Predicate,
 		Meta_Parser_Contains_Is_Not_Parent_Predicate,
 		Meta_Parser_Contains_Is_Base_Predicate,
-		Meta_Parser_Contains_Is_Not_Base_Predicate
+		Meta_Parser_Contains_Is_Not_Base_Predicate,
+		Meta_Parser_Type_Has_Tag_Value_Predicate
 	};
 	Static_Assert(Array_Count(MetaPredicates) == META_PREDICATE_COUNT);
 	Assert(Predicate < META_PREDICATE_COUNT);

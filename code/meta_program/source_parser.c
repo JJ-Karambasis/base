@@ -1317,6 +1317,44 @@ function source_token* Source_Parse_Function(source_parser* Parser, source_token
 	return EndToken;
 }
 
+function source_token* Source_Parse_Tagged_Typedef(source_parser* Parser, source_token* TypedefToken, meta_tag_list Tags) {
+	source_token* Token = Source_Next_Code_Token(TypedefToken);
+	source_token* Alias = NULL;
+	size_t AngleDepth = 0;
+	size_t ParenDepth = 0;
+
+	while (Token && Token->Type != ';') {
+		if (Token->Type == '<') AngleDepth++;
+		else if (Token->Type == '>') {
+			if (AngleDepth) AngleDepth--;
+		} else if (Token->Type == '(') ParenDepth++;
+		else if (Token->Type == ')') {
+			if (ParenDepth) ParenDepth--;
+		} else if (!AngleDepth && !ParenDepth && Token->Type == SOURCE_TOKEN_TYPE_IDENTIFIER) {
+			Alias = Token;
+		}
+		Token = Source_Next_Code_Token(Token);
+	}
+
+	if (!Token) {
+		Report_Error(Parser->Tokenizer->FilePath, TypedefToken->LineNumber, "Expected ';' after typedef");
+		return NULL;
+	}
+	if (!Alias) {
+		Report_Error(Parser->Tokenizer->FilePath, TypedefToken->LineNumber, "Expected a typedef name");
+		return NULL;
+	}
+
+	source_struct_type* Struct = Arena_Push_Struct(Parser->Arena, source_struct_type);
+	Struct->Token = TypedefToken;
+	Struct->FilePath = Parser->Tokenizer->FilePath;
+	Struct->Struct = Arena_Push_Struct(Parser->Arena, meta_struct_type);
+	Struct->Struct->Name = String_Copy((allocator*)Parser->Arena, Alias->Identifier);
+	Struct->Struct->Tags = Tags;
+	Hashmap_Add(&Parser->StructMap, &Struct->Struct->Name, &Struct);
+	return Token;
+}
+
 function b32 Source_Parser_Evaluate(source_parser* Parser) {
 	source_tokenizer* Tokenizer = Parser->Tokenizer;
 	source_token_list* Tokens = &Parser->Tokenizer->Tokens;
@@ -1378,7 +1416,15 @@ function b32 Source_Parser_Evaluate(source_parser* Parser) {
 						} break;
                         
 						case SOURCE_TOKEN_TYPE_TYPEDEF: {
-							//Skip with no validation. Can belong on either enums or structs
+							source_token* Next = Source_Next_Code_Token(TokenIter.Token);
+							if (Next && (Next->Type == SOURCE_TOKEN_TYPE_STRUCT || Next->Type == SOURCE_TOKEN_TYPE_UNION || Next->Type == SOURCE_TOKEN_TYPE_ENUM)) {
+								break;
+							}
+
+							source_token* End = Source_Parse_Tagged_Typedef(Parser, TokenIter.Token, Tags);
+							if (!End) return false;
+							TokenIter = Source_Begin_Token_Iter(End);
+							Done = true;
 						} break;
 
 						case SOURCE_TOKEN_TYPE_SINGLE_LINE_COMMENT:
