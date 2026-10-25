@@ -51,20 +51,28 @@ typedef struct {
 	hashmap 		  StructMap;
 	hashmap 		  UnionMap;
 	hashmap 		  EnumMap;
+	hashmap 		  FunctionMap;
 } source_parser;
 
 typedef struct meta_struct_type meta_struct_type;
 typedef struct meta_enum_type meta_enum_type;
+struct meta_function_type;
 typedef struct {
 	source_token* 	  Token;
 	meta_struct_type* Struct;
 	string 			  ParentStructName;
+	string 			  FilePath;
 } source_struct_type;
 
 typedef struct {
 	source_token* Token;
 	meta_enum_type* Enum;
 } source_enum_type;
+
+typedef struct {
+	source_token* Token;
+	struct meta_function_type* Function;
+} source_function_type;
 
 typedef struct {
 	source_token* Token;

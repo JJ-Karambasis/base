@@ -109,8 +109,13 @@ function meta_file_source Meta_Generate_Source(arena* SourceArena, meta_parser* 
 		meta_struct_type* Struct;
 		Hashmap_Get_Value(&Parser->GlobalMap, i, &Struct);
 		for (meta_variable_entry* Variable = Struct->FirstEntry; Variable; Variable = Variable->Next) {
-			SStream_Writer_Add_Format(&HeaderWriter, "global %.*s %.*s;\n", Variable->Type.Size, Variable->Type.Ptr,
-									  Variable->Name.Size, Variable->Name.Ptr);
+			if (!String_Is_Empty(Variable->DefaultValue)) {
+				SStream_Writer_Add_Format(&HeaderWriter, "global %.*s %.*s = %.*s;\n", Variable->Type.Size, Variable->Type.Ptr,
+										  Variable->Name.Size, Variable->Name.Ptr, Variable->DefaultValue.Size, Variable->DefaultValue.Ptr);
+			} else {
+				SStream_Writer_Add_Format(&HeaderWriter, "global %.*s %.*s;\n", Variable->Type.Size, Variable->Type.Ptr,
+										  Variable->Name.Size, Variable->Name.Ptr);
+			}
 		}
 	}
 
@@ -121,8 +126,13 @@ function meta_file_source Meta_Generate_Source(arena* SourceArena, meta_parser* 
 		SStream_Writer_Add_Format(&HeaderWriter, "typedef struct %.*s %.*s;\n", Struct->Name.Size, Struct->Name.Ptr, Struct->Name.Size, Struct->Name.Ptr);
 		SStream_Writer_Add_Format(&HeaderWriter, "struct %.*s {\n", Struct->Name.Size, Struct->Name.Ptr);
 		for (meta_variable_entry* Variable = Struct->FirstEntry; Variable; Variable = Variable->Next) {
-			SStream_Writer_Add_Format(&HeaderWriter, "\t%.*s %.*s;\n", Variable->Type.Size, Variable->Type.Ptr,
-									  Variable->Name.Size, Variable->Name.Ptr);
+			if (!String_Is_Empty(Variable->DefaultValue)) {
+				SStream_Writer_Add_Format(&HeaderWriter, "\t%.*s %.*s = %.*s;\n", Variable->Type.Size, Variable->Type.Ptr,
+										  Variable->Name.Size, Variable->Name.Ptr, Variable->DefaultValue.Size, Variable->DefaultValue.Ptr);
+			} else {
+				SStream_Writer_Add_Format(&HeaderWriter, "\t%.*s %.*s;\n", Variable->Type.Size, Variable->Type.Ptr,
+										  Variable->Name.Size, Variable->Name.Ptr);
+			}
 		}
 		SStream_Writer_Add(&HeaderWriter, String_Lit("};\n"));
 	}

@@ -20,9 +20,26 @@ typedef enum {
 	META_TOKEN_TYPE_ELSE=271,
 	META_TOKEN_TYPE_EXPORT_FUNCTION=272,
 	META_TOKEN_TYPE_INLINE_FUNCTION=273,
-	META_TOKEN_TYPE_COUNT=274
+	META_TOKEN_TYPE_ELIF=274,
+	META_TOKEN_TYPE_LOG_AND=275,
+	META_TOKEN_TYPE_LOG_OR=276,
+	META_TOKEN_TYPE_INCLUDE=277,
+	META_TOKEN_TYPE_COUNT=278
 } meta_token_type;
 typedef struct meta_token meta_token;
+
+typedef struct meta_replacement_arg meta_replacement_arg;
+struct meta_replacement_arg {
+	string Value;
+	meta_token* Replacement;
+	meta_replacement_arg* Next;
+};
+
+typedef struct {
+	meta_replacement_arg* First;
+	meta_replacement_arg* Last;
+	size_t Count;
+} meta_replacement_arg_list;
 
 enum { 
 	META_TOKEN_FLAG_NONE,
@@ -49,6 +66,7 @@ enum {
 	META_IS_NOT_NAME_PREDICATE,
 	META_CONTAINS_TAG_VALUE_PREDICATE,
 	META_NOT_CONTAINS_TAG_VALUE_PREDICATE,
+	META_CONTAINS_ANY_TAG_VALUE_PREDICATE,
 	META_IS_PARENT_PREDICATE,
 	META_IS_NOT_PARENT_PREDICATE,
 	META_IS_BASE_PREDICATE,
@@ -73,7 +91,7 @@ struct meta_token {
 	size_t 	   		c0;
 	size_t 			LineNumber;
 	size_t 			StackUpwardOffset;
-	string_list 	Parameters;
+	meta_replacement_arg_list Parameters;
 	meta_token*     Next;
 	meta_token*     Prev;
 };
@@ -140,6 +158,7 @@ typedef struct meta_variable_entry meta_variable_entry;
 struct meta_variable_entry {
 	string 				 Type;
 	string 				 Name;
+	string 				 DefaultValue;
 	b32 				 IsPointer;
 	b32 				 IsArray;
 	meta_tag_list 		 Tags;
@@ -175,8 +194,10 @@ struct meta_enum_type {
 	size_t 			 EntryCount;
 };
 
-typedef struct {
+typedef struct meta_function_type meta_function_type;
+struct meta_function_type {
 	string 	   		Name;
+	string          Signature;
 	meta_parameter* FirstParameter;
 	meta_parameter* LastParameter;
 	size_t 	   		ParameterCount;
@@ -185,7 +206,7 @@ typedef struct {
 	meta_tag_list   Tags;
 	b32 			IsExport;
 	b32 			IsInline;
-} meta_function_type;
+};
 
 typedef struct {
 	arena*     		Arena;
@@ -198,8 +219,30 @@ typedef struct {
 	hashmap 		EnumMap;
 	hashmap 		EnumInfoMap;
 	hashmap    		FunctionMap;
+	hashmap    		FunctionInfoMap;
 	hashmap    		MacroParamMap;
+	hashmap    		ImportedStructMap;
+	hashmap    		ImportedGlobalMap;
+	hashmap    		ImportedEnumMap;
+	hashmap    		ImportedFunctionMap;
+	hashmap    		ImportedMacroMap;
 } meta_parser;
+
+typedef struct {
+	string Path;
+	size_t LineNumber;
+} meta_include_path;
+
+typedef struct {
+	meta_include_path* Ptr;
+	size_t Count;
+} meta_include_path_array;
+
+typedef struct {
+	string Path;
+	string* Dependencies;
+	size_t DependencyCount;
+} meta_file_dependency;
 
 enum {
 	META_FOR_LOOP_SUPPORT_NONE = 0,
@@ -233,7 +276,11 @@ typedef enum {
 	META_FOR_LOOP_REPLACEMENT_VARIABLE_TYPE,
 	META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_CHAR,
 	META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_LAST_CHAR,
-	META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_AFTER_CHAR
+	META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_AFTER_CHAR,
+	META_FOR_LOOP_REPLACEMENT_GET_TEMPLATE_TYPE,
+	META_FOR_LOOP_REPLACEMENT_GET_FUNCTION_RETURN_TYPE,
+	META_FOR_LOOP_REPLACEMENT_BASE_TYPE,
+	META_FOR_LOOP_REPLACEMENT_ENTRY_DEFAULT_VALUE
 } meta_for_loop_replacement;
 
 typedef struct {
@@ -245,6 +292,7 @@ typedef struct meta_for_loop_entry meta_for_loop_entry;
 struct meta_for_loop_entry {
 	string 				 Name;
 	string 				 Type;
+	string 				 DefaultValue;
 	string 				 ShortName;
 	meta_tag_list 		 Tags;
 	b32 				 IsArray;
@@ -272,10 +320,18 @@ typedef struct {
 	meta_for_loop_context* CurrentContext;
 } meta_for_loop_context_stack;
 
+typedef struct meta_if_branch meta_if_branch;
+struct meta_if_branch {
+	b32 Passed;
+	meta_token* BodyEnd;
+	meta_if_branch* Next;
+};
+
 typedef struct {
-	b32 		PassedPredicate;
-	meta_token* EndToken;
-	meta_token* ElseToken;
+	meta_if_branch* FirstBranch;
+	meta_if_branch* LastBranch;
+	meta_if_branch* CurrentBranch;
+	b32 AnyPassed;
 } meta_if_state;
 
 typedef struct {
@@ -293,6 +349,9 @@ typedef struct {
 
 	meta_enum_type** Enums;
 	size_t 			 EnumCount;
+
+	meta_function_type** Functions;
+	size_t 				 FunctionCount;
 } meta_parser_process_info;
 
 typedef struct {
@@ -302,7 +361,7 @@ typedef struct {
 	size_t 		Count;
 } meta_token_iter;
 
-#define META_PARSER_PREDICATE_DEFINE(name) b32 name(meta_parser* Parser, meta_for_loop_entry* Entry, string_list Parameters, size_t LineNumber)
+#define META_PARSER_PREDICATE_DEFINE(name) b32 name(meta_parser* Parser, meta_for_loop_context_stack* ForLoopStack, string_list Parameters, size_t LineNumber)
 typedef META_PARSER_PREDICATE_DEFINE(meta_parser_predicate_func);
 
 #endif

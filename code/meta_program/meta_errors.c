@@ -7,7 +7,17 @@ function void Report_Error(string FilePath, size_t Line, const char* Format, ...
 	string String = String_FormatV((allocator*)Scratch, Format, List);
 	va_end(List);
 
-	SStream_Writer_Add_Format(&G_ErrorStream, "%.*s(%u): error: %.*s", FilePath.Size, FilePath.Ptr, Line, String.Size, String.Ptr);
+	// Line 0 means the diagnostic is about the file, not a source line.
+	// Cast lengths before the call so %.* and %u read the value that was passed.
+	if (Line != 0) {
+		SStream_Writer_Add_Format(&G_ErrorStream, "%.*s(%u): error: %.*s",
+			(unsigned)FilePath.Size, FilePath.Ptr, (unsigned)Line, (unsigned)String.Size, String.Ptr);
+	} else if (!String_Is_Empty(FilePath)) {
+		SStream_Writer_Add_Format(&G_ErrorStream, "%.*s: error: %.*s",
+			(unsigned)FilePath.Size, FilePath.Ptr, (unsigned)String.Size, String.Ptr);
+	} else {
+		SStream_Writer_Add_Format(&G_ErrorStream, "error: %.*s", (unsigned)String.Size, String.Ptr);
+	}
 
 	Scratch_Release();
 }

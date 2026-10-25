@@ -29,7 +29,9 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		String_Lit("META_IF"),
 		String_Lit("META_ENUM"),
 		String_Lit("META_ENUM_ENTRY"),
-		String_Lit("META_ELSE")
+		String_Lit("META_ELSE"),
+		String_Lit("META_ELIF"),
+		String_Lit("META_INCLUDE")
 	};
 	meta_token_type KeywordsType[] = {
 		META_TOKEN_TYPE_MACRO,
@@ -46,7 +48,9 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		META_TOKEN_TYPE_IF,
 		META_TOKEN_TYPE_ENUM,
 		META_TOKEN_TYPE_ENUM_ENTRY,
-		META_TOKEN_TYPE_ELSE
+		META_TOKEN_TYPE_ELSE,
+		META_TOKEN_TYPE_ELIF,
+		META_TOKEN_TYPE_INCLUDE
 	};
 	Static_Assert(Array_Count(Keywords) == Array_Count(KeywordsType));
 	for (size_t i = 0; i < Array_Count(Keywords); i++) {
@@ -100,7 +104,11 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		String_Lit("META_ENTRY_VARIABLE_TYPE"),
 		String_Lit("META_ENTRY_TYPE_SUBSTR_CHAR"),
 		String_Lit("META_ENTRY_TYPE_SUBSTR_LAST_CHAR"),
-		String_Lit("META_ENTRY_TYPE_SUBSTR_AFTER_CHAR")
+		String_Lit("META_ENTRY_TYPE_SUBSTR_AFTER_CHAR"),
+		String_Lit("META_GET_TEMPLATE_TYPE"),
+		String_Lit("META_GET_FUNCTION_RETURN_TYPE"),
+		String_Lit("META_BASE_TYPE"),
+		String_Lit("META_ENTRY_DEFAULT_VALUE")
 	};
 	meta_for_loop_replacement_metadata ForLoopReplacementsMetadata[] = {
 		{ META_FOR_LOOP_REPLACEMENT_ENTRY_NAME, META_FOR_LOOP_SUPPORT_ALL },
@@ -111,7 +119,11 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		{ META_FOR_LOOP_REPLACEMENT_VARIABLE_TYPE, META_FOR_LOOP_SUPPORT_STRUCT },
 		{ META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_CHAR, META_FOR_LOOP_SUPPORT_STRUCT },
 		{ META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_LAST_CHAR, META_FOR_LOOP_SUPPORT_STRUCT },
-		{ META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_AFTER_CHAR, META_FOR_LOOP_SUPPORT_STRUCT }
+		{ META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_AFTER_CHAR, META_FOR_LOOP_SUPPORT_STRUCT },
+		{ META_FOR_LOOP_REPLACEMENT_GET_TEMPLATE_TYPE, META_FOR_LOOP_SUPPORT_STRUCT },
+		{ META_FOR_LOOP_REPLACEMENT_GET_FUNCTION_RETURN_TYPE, META_FOR_LOOP_SUPPORT_ALL },
+		{ META_FOR_LOOP_REPLACEMENT_BASE_TYPE, META_FOR_LOOP_SUPPORT_ALL },
+		{ META_FOR_LOOP_REPLACEMENT_ENTRY_DEFAULT_VALUE, META_FOR_LOOP_SUPPORT_ALL }
 	};
 	Static_Assert(Array_Count(ForLoopReplacementsMetadata) == Array_Count(ForLoopReplacementsStr));
 	for (size_t i = 0; i < Array_Count(ForLoopReplacementsMetadata); i++) {
@@ -152,6 +164,7 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		String_Lit("META_IS_NOT_NAME"),
 		String_Lit("META_CONTAINS_TAG_VALUE"),
 		String_Lit("META_NOT_CONTAINS_TAG_VALUE"),
+		String_Lit("META_CONTAINS_ANY_TAG_VALUE"),
 		String_Lit("META_IS_PARENT"),
 		String_Lit("META_IS_NOT_PARENT"),
 		String_Lit("META_IS_BASE"),
@@ -171,6 +184,7 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		META_IS_NOT_NAME_PREDICATE,
 		META_CONTAINS_TAG_VALUE_PREDICATE,
 		META_NOT_CONTAINS_TAG_VALUE_PREDICATE,
+		META_CONTAINS_ANY_TAG_VALUE_PREDICATE,
 		META_IS_PARENT_PREDICATE,
 		META_IS_NOT_PARENT_PREDICATE,
 		META_IS_BASE_PREDICATE,
@@ -199,7 +213,9 @@ function inline b32 Meta_Parser_Is_Routine(string RoutineName, meta_routine* Out
 }
 
 function inline b32 Meta_Parser_Is_Struct(meta_parser* Parser, string StructName, meta_struct_type** OutStruct) {
-	return Hashmap_Find(&Parser->StructMap, &StructName, OutStruct) || Hashmap_Find(&Parser->StructInfoMap, &StructName, OutStruct);
+	return Hashmap_Find(&Parser->StructMap, &StructName, OutStruct) ||
+		Hashmap_Find(&Parser->ImportedStructMap, &StructName, OutStruct) ||
+		Hashmap_Find(&Parser->StructInfoMap, &StructName, OutStruct);
 }
 
 function inline b32 Meta_Parser_Is_Union(meta_parser* Parser, string UnionName, meta_struct_type** OutUnion) {
@@ -207,11 +223,39 @@ function inline b32 Meta_Parser_Is_Union(meta_parser* Parser, string UnionName, 
 }
 
 function inline b32 Meta_Parser_Is_Global(meta_parser* Parser, string StructName, meta_struct_type** OutStruct) {
-	return Hashmap_Find(&Parser->GlobalMap, &StructName, OutStruct);
+	return Hashmap_Find(&Parser->GlobalMap, &StructName, OutStruct) ||
+		Hashmap_Find(&Parser->ImportedGlobalMap, &StructName, OutStruct);
 }
 
 function inline b32 Meta_Parser_Is_Enum(meta_parser* Parser, string EnumName, meta_enum_type** OutEnum) {
-	return Hashmap_Find(&Parser->EnumMap, &EnumName, OutEnum) || Hashmap_Find(&Parser->EnumInfoMap, &EnumName, OutEnum);
+	return Hashmap_Find(&Parser->EnumMap, &EnumName, OutEnum) ||
+		Hashmap_Find(&Parser->ImportedEnumMap, &EnumName, OutEnum) ||
+		Hashmap_Find(&Parser->EnumInfoMap, &EnumName, OutEnum);
+}
+
+function size_t Meta_Parser_Collect_Function(hashmap* Map, string Name, meta_function_type** OutFunction, size_t Count) {
+	for (size_t FunctionIndex = 0; FunctionIndex < Map->ItemCount; FunctionIndex++) {
+		meta_function_type* Function = NULL;
+		Hashmap_Get_Value(Map, FunctionIndex, &Function);
+		if (!Function || !String_Equals(Function->Name, Name)) continue;
+		if (Count == 0 && OutFunction) *OutFunction = Function;
+		Count++;
+	}
+	return Count;
+}
+
+function size_t Meta_Parser_Count_Functions(meta_parser* Parser, string FunctionName, meta_function_type** OutFunction) {
+	if (OutFunction) *OutFunction = NULL;
+	size_t Count = 0;
+	Count = Meta_Parser_Collect_Function(&Parser->FunctionMap, FunctionName, OutFunction, Count);
+	Count = Meta_Parser_Collect_Function(&Parser->ImportedFunctionMap, FunctionName, OutFunction, Count);
+	Count = Meta_Parser_Collect_Function(&Parser->FunctionInfoMap, FunctionName, OutFunction, Count);
+	return Count;
+}
+
+function inline b32 Meta_Parser_Find_Macro(meta_parser* Parser, string MacroName, meta_macro** OutMacro) {
+	return Hashmap_Find(&Parser->MacroMap, &MacroName, OutMacro) ||
+		Hashmap_Find(&Parser->ImportedMacroMap, &MacroName, OutMacro);
 }
 
 function string Meta_Get_Enum_Value_Short_Name(arena* Arena, meta_enum_type* Enum, meta_enum_entry* Entry) {
@@ -236,7 +280,28 @@ function b32 Meta_Contains_Tag(meta_tag_list* Tags, string TagString) {
 	return false;
 }
 
+function string Meta_Strip_One_Pointer(string Type);
+
+function meta_for_loop_entry* Meta_Current_For_Entry(meta_for_loop_context_stack* Stack) {
+	if (!Stack || !Stack->CurrentContext) return NULL;
+	return Stack->CurrentContext->CurrentEntry;
+}
+
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Tag_Predicate) {
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	if (Parameters.Count == 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_CONTAINS_TAG expected 1 or 2 parameters, got 0");
+		return false;
+	}
+	// Two arguments are a type and a tag on that struct. attachment* checks attachment.
+	if (Parameters.Count == 2) {
+		string Base = Meta_Strip_One_Pointer(Parameters.First->String);
+		meta_struct_type* Struct = NULL;
+		if (!Meta_Parser_Is_Struct(Parser, Base, &Struct)) return false;
+		return Meta_Contains_Tag(&Struct->Tags, Parameters.First->Next->String);
+	}
+
+	if (!Entry) return false;
 	for (string_entry* Parameter = Parameters.First; Parameter; Parameter = Parameter->Next) {
 		if (Meta_Contains_Tag(&Entry->Tags, Parameter->String)) {
 			return true;
@@ -246,13 +311,17 @@ function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Tag_Predicate) {
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Not_Contains_Tag_Predicate) {
-	return !Meta_Parser_Contains_Tag_Predicate(Parser, Entry, Parameters, LineNumber);
+	if (Parameters.Count == 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_NOT_CONTAINS_TAG expected 1 or 2 parameters, got 0");
+		return false;
+	}
+	return !Meta_Parser_Contains_Tag_Predicate(Parser, ForLoopStack, Parameters, LineNumber);
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Struct_Predicate) {
 	meta_struct_type* StructType;
 	if(Parameters.Count != 1) {
-		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_STRUCT expected 1 parameter");
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_STRUCT expected 1 parameter, got %d", (int)Parameters.Count);
 		return false;
 	}
 	return Meta_Parser_Is_Struct(Parser, Parameters.First->String, &StructType);
@@ -261,7 +330,7 @@ function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Struct_Predicate) 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Union_Predicate) {
 	meta_struct_type* StructType;
 	if(Parameters.Count != 1) {
-		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_UNION expected 1 parameter");
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_UNION expected 1 parameter, got %d", (int)Parameters.Count);
 		return false;
 	}
 	return Meta_Parser_Is_Union(Parser, Parameters.First->String, &StructType);
@@ -270,87 +339,222 @@ function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Union_Predicate) {
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Enum_Predicate) {
 	meta_enum_type* EnumType;
 	if(Parameters.Count != 1) {
-		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_ENUM expected 1 parameter");
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_ENUM expected 1 parameter, got %d", (int)Parameters.Count);
 		return false;
 	}
 	return Meta_Parser_Is_Enum(Parser, Parameters.First->String, &EnumType);
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Array_Predicate) {
-	return Entry->IsArray;
+	if (Parameters.Count != 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_ARRAY expected 0 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	return Entry && Entry->IsArray;
 }
 
-function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Template_Predicate) {
-	if(Parameters.Count != 1) {
-		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_TEMPLATE expected 1 parameter");
-		return false;
-	}
-
-	string TemplateName = Parameters.First->String;
-	string Type = Entry->Type;
-	if(!String_Starts_With(Type, TemplateName)) {
-		return false;
-	}
-	if(Type.Size <= TemplateName.Size) {
-		return false;
-	}
+function b32 Meta_Type_Is_Template(string Type, string TemplateName) {
+	if (!String_Starts_With(Type, TemplateName)) return false;
+	if (Type.Size <= TemplateName.Size) return false;
 	return Type.Ptr[TemplateName.Size] == '<';
 }
 
+function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Template_Predicate) {
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_TEMPLATE expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+
+	string Type = Parameters.First->String;
+	string TemplateName = Parameters.First->Next->String;
+	return Meta_Type_Is_Template(Type, TemplateName);
+}
+
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Type_Predicate) {
-	return String_Equals(Parameters.First->String, Entry->Type);
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_TYPE expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	return String_Equals(Parameters.First->String, Parameters.First->Next->String);
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Not_Type_Predicate) {
-	return !String_Equals(Parameters.First->String, Entry->Type);
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_NOT_TYPE expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	return !String_Equals(Parameters.First->String, Parameters.First->Next->String);
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Name_Predicate) {
-	return String_Equals(Parameters.First->String, Entry->Name);
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_NAME expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	return String_Equals(Parameters.First->String, Parameters.First->Next->String);
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Not_Name_Predicate) {
-	return !String_Equals(Parameters.First->String, Entry->Name);
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_NOT_NAME expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	return !String_Equals(Parameters.First->String, Parameters.First->Next->String);
 }
 
-function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Tag_Value_Predicate) {
-	if(Parameters.Count != 2) return false;
+function b32 Meta_Entry_Type_Matches(meta_for_loop_entry* Entry, string Type) {
+	return Entry && String_Equals(Entry->Type, Type);
+}
 
-	string_entry* TagEntry = Parameters.First;
-	meta_tag_list* Tags = &Entry->Tags;
-
-	string TagString = TagEntry->String;
-	string TagValue = TagEntry->Next->String;
+function b32 Meta_Tags_Have_Value(meta_tag_list* Tags, string TagName, string TagValue) {
 	for (meta_tag* Tag = Tags->First; Tag; Tag = Tag->Next) {
-		if (String_Equals(TagString, Tag->Name)) {
-			for(meta_tag_value* Value = Tag->Values.First; Value; Value = Value->Next) {
-				if(String_Equals(TagValue, Value->Value)) {
-					return true;
-				}
-			}
+		if (!String_Equals(TagName, Tag->Name)) continue;
+		for (meta_tag_value* Value = Tag->Values.First; Value; Value = Value->Next) {
+			if (String_Equals(TagValue, Value->Value)) return true;
 		}
+		return false;
 	}
 	return false;
 }
 
+function b32 Meta_Entry_Has_Tag_Value(meta_for_loop_entry* Entry, string Type, string TagName, string TagValue) {
+	if (!Meta_Entry_Type_Matches(Entry, Type)) return false;
+	return Meta_Tags_Have_Value(&Entry->Tags, TagName, TagValue);
+}
+
+function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Tag_Value_Predicate) {
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	if (Parameters.Count == 2) {
+		if (!Entry) return false;
+		return Meta_Tags_Have_Value(&Entry->Tags, Parameters.First->String, Parameters.First->Next->String);
+	}
+	if (Parameters.Count != 3) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_CONTAINS_TAG_VALUE expected 2 or 3 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+
+	string Type = Parameters.First->String;
+	string TagName = Parameters.First->Next->String;
+	string TagValue = Parameters.First->Next->Next->String;
+	return Meta_Entry_Has_Tag_Value(Entry, Type, TagName, TagValue);
+}
+
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Not_Tag_Value_Predicate) {
-	return !Meta_Parser_Contains_Tag_Value_Predicate(Parser, Entry, Parameters, LineNumber);
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	if (Parameters.Count == 2) {
+		if (!Entry) return true;
+		return !Meta_Tags_Have_Value(&Entry->Tags, Parameters.First->String, Parameters.First->Next->String);
+	}
+	if (Parameters.Count != 3) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_NOT_CONTAINS_TAG_VALUE expected 2 or 3 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+
+	string Type = Parameters.First->String;
+	string TagName = Parameters.First->Next->String;
+	string TagValue = Parameters.First->Next->Next->String;
+	return !Meta_Entry_Has_Tag_Value(Entry, Type, TagName, TagValue);
+}
+
+function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Any_Tag_Value_Predicate) {
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	if (Parameters.Count != 2) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_CONTAINS_ANY_TAG_VALUE expected 2 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+
+	string Type = Parameters.First->String;
+	string TagName = Parameters.First->Next->String;
+	if (!Meta_Entry_Type_Matches(Entry, Type)) return false;
+
+	for (meta_tag* Tag = Entry->Tags.First; Tag; Tag = Tag->Next) {
+		if (String_Equals(TagName, Tag->Name) && Tag->Values.Count > 0) return true;
+	}
+	return false;
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Parent_Predicate) {
-	return Entry->IsFromParent;
+	if (Parameters.Count != 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_PARENT expected 0 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	return Entry && Entry->IsFromParent;
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Not_Parent_Predicate) {
-	return !Entry->IsFromParent;
+	if (Parameters.Count != 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_NOT_PARENT expected 0 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	return Entry && !Entry->IsFromParent;
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Base_Predicate) {
-	return Entry->IsFromBase;
+	if (Parameters.Count != 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_BASE expected 0 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	return Entry && Entry->IsFromBase;
 }
 
 function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Is_Not_Base_Predicate) {
-	return !Entry->IsFromBase;
+	if (Parameters.Count != 0) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_IS_NOT_BASE expected 0 parameters, got %d", (int)Parameters.Count);
+		return false;
+	}
+	meta_for_loop_entry* Entry = Meta_Current_For_Entry(ForLoopStack);
+	return Entry && !Entry->IsFromBase;
+}
+
+function string Meta_Strip_One_Pointer(string Type) {
+	Type = String_Trim_Whitespace(Type);
+	if (Type.Size && Type.Ptr[Type.Size - 1] == '*') {
+		Type.Size--;
+		Type = String_Trim_Whitespace(Type);
+	}
+	return Type;
+}
+
+function meta_tag* Meta_Find_Tag(meta_tag_list* Tags, string Name) {
+	for (meta_tag* Tag = Tags->First; Tag; Tag = Tag->Next) {
+		if (String_Equals(Name, Tag->Name)) return Tag;
+	}
+	return NULL;
+}
+
+function string Meta_Parser_Get_Tag_Value(meta_tag_list Tags, string Name);
+
+function b32 Meta_Try_Get_Struct_Tag_Value(meta_parser* Parser, string Type, string TagName, size_t LineNumber, string* OutValue) {
+	string Base = Meta_Strip_One_Pointer(Type);
+	if (String_Is_Empty(Base)) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_GET_TAG_VALUE expected a type");
+		return false;
+	}
+
+	meta_struct_type* Struct = NULL;
+	if (!Meta_Parser_Is_Struct(Parser, Base, &Struct)) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Type '%.*s' is not a struct", (int)Base.Size, Base.Ptr);
+		return false;
+	}
+
+	meta_tag* Tag = Meta_Find_Tag(&Struct->Tags, TagName);
+	if (!Tag) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Could not find tag '%.*s' on struct '%.*s'",
+			(int)TagName.Size, TagName.Ptr, (int)Base.Size, Base.Ptr);
+		return false;
+	}
+	if (!Tag->Values.First || String_Is_Empty(Tag->Values.First->Value)) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Tag '%.*s' on struct '%.*s' has no value",
+			(int)TagName.Size, TagName.Ptr, (int)Base.Size, Base.Ptr);
+		return false;
+	}
+
+	*OutValue = Tag->Values.First->Value;
+	return true;
 }
 
 function meta_parser_predicate_func* Meta_Parser_Get_Predicate(string PredicateName) {
@@ -373,6 +577,7 @@ function meta_parser_predicate_func* Meta_Parser_Get_Predicate(string PredicateN
 		Meta_Parser_Contains_Is_Not_Name_Predicate,
 		Meta_Parser_Contains_Tag_Value_Predicate,
 		Meta_Parser_Contains_Not_Tag_Value_Predicate,
+		Meta_Parser_Contains_Any_Tag_Value_Predicate,
 		Meta_Parser_Contains_Is_Parent_Predicate,
 		Meta_Parser_Contains_Is_Not_Parent_Predicate,
 		Meta_Parser_Contains_Is_Base_Predicate,
@@ -515,6 +720,69 @@ function inline b32 Meta_Check_Token(meta_token* Token, u32 Type) {
 	return Token && Token->Type == (meta_token_type)Type;
 }
 
+function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_token* Token);
+
+function void Meta_Unlink_Token(meta_token* Token) {
+	if (Token->Prev) Token->Prev->Next = Token->Next;
+	if (Token->Next) Token->Next->Prev = Token->Prev;
+	Token->Next = NULL;
+	Token->Prev = NULL;
+}
+
+function b32 Meta_Parse_Replacement_Arguments(meta_tokenizer* Tokenizer, meta_token** TokenIterInOut, meta_replacement_arg_list* Arguments) {
+	meta_token* Token = *TokenIterInOut;
+	Memory_Clear(Arguments, sizeof(meta_replacement_arg_list));
+
+	while (Token && Token->Type != ')') {
+		meta_replacement_arg* Arg = Arena_Push_Struct(Tokenizer->Arena, meta_replacement_arg);
+
+		if (Token->Type == '$') {
+			if (!Token->Next || Token->Next->Type != '{') {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Expected '${' in replacement argument");
+				return false;
+			}
+
+			meta_token* Nested = Meta_Add_Replacement_Token(Tokenizer, Token);
+			if (!Nested) return false;
+
+			meta_token* After = Nested->Next;
+			Meta_Unlink_Token(Nested);
+			Arg->Replacement = Nested;
+			Token = After;
+		} else if (Meta_Check_Token(Token, META_TOKEN_TYPE_IDENTIFIER)) {
+			Arg->Value = String_Copy((allocator*)Tokenizer->Arena, Token->Identifier);
+			Token = Token->Next;
+		} else {
+			Report_Error(Tokenizer->FilePath, Token->LineNumber, "Expected identifier or replacement in replacement argument");
+			return false;
+		}
+
+		SLL_Push_Back(Arguments->First, Arguments->Last, Arg);
+		Arguments->Count++;
+
+		if (Meta_Check_Token(Token, ')')) {
+			break;
+		}
+
+		if (!Meta_Check_Token(Token, ',')) {
+			size_t LineNumber = Token ? Token->LineNumber : (*TokenIterInOut)->LineNumber;
+			Report_Error(Tokenizer->FilePath, LineNumber, "Expected ',' after replacement argument");
+			return false;
+		}
+
+		Token = Token->Next;
+	}
+
+	if (!Meta_Check_Token(Token, ')')) {
+		size_t LineNumber = Token ? Token->LineNumber : (*TokenIterInOut)->LineNumber;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Expected ')' after replacement arguments");
+		return false;
+	}
+
+	*TokenIterInOut = Token;
+	return true;
+}
+
 function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_token* Token) {
 	Assert(Token->Type == '$' && Token->Next->Type == '{');
 	meta_token* ReplacementToken = Meta_Allocate_Token(Tokenizer, META_TOKEN_TYPE_REPLACEMENT);
@@ -541,68 +809,51 @@ function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_
 	while (!EndReplacementToken && TokenIter) {
 		switch (TokenIter->Type) {
 			case META_TOKEN_TYPE_IDENTIFIER: {
+				if (StartedIdentifier) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Unexpected token '%.*s' in replacement", (int)TokenIter->Identifier.Size, TokenIter->Identifier.Ptr);
+					return NULL;
+				}
 				ReplacementToken->Identifier = String_Copy((allocator*)Tokenizer->Arena, TokenIter->Identifier);
 				StartedIdentifier = true;
 			} break;
             
 			case '(': {
 				if (!StartedIdentifier) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected a name before '('");
 					return NULL;
 				}
-                
-				if (GotAttributes || GotParameters || GotStackUpwardOffset) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
+				if (GotParameters) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement already has parameters");
 					return NULL;
 				}
-				string_list Parameters = {0};
-                
+				if (GotAttributes || GotStackUpwardOffset) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement parameters must come before attributes and the stack offset");
+					return NULL;
+				}
 				TokenIter = TokenIter->Next;
-				while (TokenIter && TokenIter->Type != ')') {
-					if (!Meta_Check_Token(TokenIter, META_TOKEN_TYPE_IDENTIFIER)) {
-						Report_Error(Tokenizer->FilePath, Token->LineNumber, "Expected identifier after '%.*s'", Token->Prev->Identifier.Size, Token->Prev->Identifier.Ptr);
-						return NULL;
-					}
-					
-					string_entry* Entry = Arena_Push_Struct(Tokenizer->Arena, string_entry);
-					Entry->String = String_Copy((allocator*)Tokenizer->Arena, TokenIter->Identifier);
-					SLL_Push_Back(Parameters.First, Parameters.Last, Entry);
-					Parameters.Count++;
-                    
-					TokenIter = TokenIter->Next;
-					if (Meta_Check_Token(TokenIter, ')')) {
-						continue;
-					}
-                    
-					if (!Meta_Check_Token(TokenIter, ',')) {
-						Report_Error(Tokenizer->FilePath, Token->LineNumber, "Expected ',' after '%.*s'", Token->Prev->Identifier.Size, Token->Prev->Identifier.Ptr);
-						return NULL;
-					}
-				}
-                
-				if (!Meta_Check_Token(TokenIter, ')')) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Expected ')' after '%.*s'", Token->Prev->Identifier.Size, Token->Prev->Identifier.Ptr);
+				meta_replacement_arg_list Arguments = { 0 };
+				if (!Meta_Parse_Replacement_Arguments(Tokenizer, &TokenIter, &Arguments)) {
 					return NULL;
 				}
-                
-				ReplacementToken->Parameters = Parameters;
+
+				ReplacementToken->Parameters = Arguments;
 				GotParameters = true;
 			} break;
             
 			case ':': {
 				if (!StartedIdentifier) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected a name before ':'");
 					return NULL;
 				}
                 
 				if (!TokenIter->Next) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Replacement token expected an attribute");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected an attribute after ':'");
 					return NULL;
 				}
                 
 				TokenIter = TokenIter->Next;
 				if (TokenIter->Type != META_TOKEN_TYPE_IDENTIFIER) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Replacement token expected an attribute identifier");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected an attribute name after ':'");
 					return NULL;
 				}
                 
@@ -613,41 +864,49 @@ function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_
 					ReplacementToken->Flags |= AttributeFlag;
 					GotAttributes = true;
 				} else {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Replacement token has an invalid replacement attribute '%.*s'", AttributeTokenStr.Size, AttributeTokenStr.Ptr);
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Invalid replacement attribute '%.*s'", (int)AttributeTokenStr.Size, AttributeTokenStr.Ptr);
 					return NULL;
 				}
 			} break;
             
 			case '-': {
-				if (!StartedIdentifier || GotStackUpwardOffset || GotAttributes) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
+				if (!StartedIdentifier) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected a name before the stack offset");
+					return NULL;
+				}
+				if (GotStackUpwardOffset) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement already has a stack offset");
+					return NULL;
+				}
+				if (GotAttributes) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement stack offset must come before attributes");
 					return NULL;
 				}
                 
 				if (!TokenIter->Next) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Replacement token expected a upward stack offset value");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected an integer stack offset after '-'");
 					return NULL;
 				}
                 
 				TokenIter = TokenIter->Next;
 				if (TokenIter->Type != META_TOKEN_TYPE_IDENTIFIER) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Replacement token expected a upward stack offset value identifier");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected an integer stack offset after '-'");
 					return NULL;
 				}
                 
 				s64 StackUpwardOffset;
-				if (!Try_Parse_S64(TokenIter->Identifier, &StackUpwardOffset)) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Replacement token expected an integer value for the upward stack offset");
+				if (!Try_Parse_S64(TokenIter->Identifier, &StackUpwardOffset) || StackUpwardOffset < 0) {
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement stack offset '%.*s' is not a non-negative integer", (int)TokenIter->Identifier.Size, TokenIter->Identifier.Ptr);
 					return NULL;
 				}
                 
-				ReplacementToken->StackUpwardOffset = StackUpwardOffset;
+				ReplacementToken->StackUpwardOffset = (size_t)StackUpwardOffset;
 				GotStackUpwardOffset = true;
 			} break;
             
 			case '}': {
 				if (!StartedIdentifier) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
+					Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Replacement expected a name");
 					return NULL;
 				}
                 
@@ -655,10 +914,8 @@ function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_
 			} break;
             
 			default: {
-				if (!StartedIdentifier) {
-					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
-					return NULL;
-				}
+				Report_Error(Tokenizer->FilePath, TokenIter->LineNumber, "Unexpected token '%.*s' in replacement", (int)TokenIter->Identifier.Size, TokenIter->Identifier.Ptr);
+				return NULL;
 			} break;
 		}
         
@@ -666,7 +923,7 @@ function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_
 	}
     
 	if (!EndReplacementToken) {
-		Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid replacement token");
+		Report_Error(Tokenizer->FilePath, Token->LineNumber, "Missing '}' to end replacement");
 		return NULL;
 	}
 	size_t EndIndex = EndReplacementToken->c0 + EndReplacementToken->Identifier.Size;
@@ -684,6 +941,31 @@ function meta_token* Meta_Add_Replacement_Token(meta_tokenizer* Tokenizer, meta_
 	Meta_Tokens_Free(Tokenizer, &ReplaceList);
     
 	return ReplacementToken;
+}
+
+function meta_token* Meta_Tokenizer_Glue_Operator(meta_tokenizer* Tokenizer, meta_token* Token, u32 RightType, meta_token_type GluedType, string Text) {
+	if (!Token->Next || Token->Next->Type != (meta_token_type)RightType) return Token;
+	if (!String_Is_Empty(Token->Next->LeadingWhitespace)) return Token;
+
+	meta_token* Glued = Meta_Allocate_Token(Tokenizer, GluedType);
+	Glued->Identifier = Text;
+	Glued->LeadingWhitespace = Token->LeadingWhitespace;
+	Glued->LineNumber = Token->LineNumber;
+	Glued->c0 = Token->c0;
+
+	if (Tokenizer->Tokens.First == Token) {
+		Tokenizer->Tokens.First = Glued;
+	}
+	if (Tokenizer->Tokens.Last == Token->Next) {
+		Tokenizer->Tokens.Last = Glued;
+	}
+	Tokenizer->Tokens.Count--;
+
+	meta_token_list InsertList = { Glued, Glued };
+	meta_token_list ReplaceList = { Token, Token->Next };
+	Meta_Tokens_Replace(&ReplaceList, &InsertList);
+	Meta_Tokens_Free(Tokenizer, &ReplaceList);
+	return Glued;
 }
 
 function b32 Meta_Parser_Generate_Tokens(meta_tokenizer* Tokenizer, arena* Arena, string Content) {
@@ -708,6 +990,8 @@ function b32 Meta_Parser_Generate_Tokens(meta_tokenizer* Tokenizer, arena* Arena
 			case '<':
 			case '>':
 			case '|':
+			case '&':
+			case '!':
 			{
 				Meta_Tokenizer_End_Identifier(Tokenizer);
 				Meta_Add_Token_Char(Tokenizer, SStream_Reader_Consume_Char(Stream));
@@ -800,6 +1084,14 @@ function b32 Meta_Parser_Generate_Tokens(meta_tokenizer* Tokenizer, arena* Arena
 				Token = ReplacementToken;
 			}
 		}
+
+		if (Token->Type == '|') {
+			Token = Meta_Tokenizer_Glue_Operator(Tokenizer, Token, '|', META_TOKEN_TYPE_LOG_OR, String_Lit("||"));
+		}
+
+		if (Token->Type == '&') {
+			Token = Meta_Tokenizer_Glue_Operator(Tokenizer, Token, '&', META_TOKEN_TYPE_LOG_AND, String_Lit("&&"));
+		}
         
 		if (Token->Type == '$') {
 			if (Token->Next && Token->Next->Type == '{') {
@@ -854,12 +1146,13 @@ function b32 Meta_Token_Iter_Skip_To(meta_token_iter* Iter, meta_token* TargetTo
 	return Meta_Token_Iter_Is_Valid(Iter);
 }
 
-function meta_token* Meta_Parse_Code_Tokens(meta_parser* Parser, meta_token* Token, meta_token_list* CodeTokens) {
+function meta_token* Meta_Parse_Code_Tokens(meta_parser* Parser, meta_token* Token, meta_token_list* CodeTokens, string Kind) {
 	meta_tokenizer* Tokenizer = Parser->Tokenizer;
 	meta_token_iter TokenIter = Meta_Begin_Simple_Token_Iter(Token);
+	size_t OpenLine = Token ? Token->LineNumber : 0;
 	
 	if (!Meta_Check_Token(TokenIter.Token, '{')) {
-		Report_Error(Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Missing '{' after ')'");
+		Report_Error(Tokenizer->FilePath, OpenLine, "Missing '{' after ')' in %.*s", (int)Kind.Size, Kind.Ptr);
 		return NULL;
 	}
     
@@ -887,7 +1180,10 @@ function meta_token* Meta_Parse_Code_Tokens(meta_parser* Parser, meta_token* Tok
 	}
     
 	if (!Meta_Check_Token(TokenIter.Token, '}') || BracketStackIndex) {
-		Report_Error(Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected end of for loop. Missing '}' after '%.*s'", TokenIter.PrevToken->Identifier.Size, TokenIter.PrevToken->Identifier.Ptr);
+		meta_token* At = TokenIter.Token ? TokenIter.Token : TokenIter.PrevToken;
+		size_t Line = At ? At->LineNumber : OpenLine;
+		string Near = At ? At->Identifier : String_Empty();
+		Report_Error(Tokenizer->FilePath, Line, "Missing '}' to end %.*s after '%.*s'", (int)Kind.Size, Kind.Ptr, (int)Near.Size, Near.Ptr);
 		return NULL;
 	}
     
@@ -918,7 +1214,7 @@ function meta_token* Meta_Parse_Macro(meta_parser* Parser, meta_token* MacroToke
 	string MacroName = MacroNameToken->Identifier;
 	
 	meta_macro* Macro = NULL;
-	if (Hashmap_Find(&Parser->MacroMap, &MacroName, &Macro)) {
+	if (Meta_Parser_Find_Macro(Parser, MacroName, &Macro)) {
 		Report_Error(Parser->Tokenizer->FilePath, MacroNameToken->LineNumber, "Duplicate macro names '%.*s'", MacroName.Size, MacroName.Ptr);
 		return NULL;
 	}
@@ -971,7 +1267,8 @@ function meta_token* Meta_Parse_Macro(meta_parser* Parser, meta_token* MacroToke
     
 	Meta_Token_Iter_Move_Next(&TokenIter);
     
-	meta_token* EndToken = Meta_Parse_Code_Tokens(Parser, TokenIter.Token, &Macro->CodeTokens);
+	meta_token* BodyToken = TokenIter.Token ? TokenIter.Token : TokenIter.PrevToken;
+	meta_token* EndToken = Meta_Parse_Code_Tokens(Parser, BodyToken, &Macro->CodeTokens, String_Lit("macro"));
 	return EndToken;
 }
 
@@ -989,7 +1286,7 @@ function meta_token* Meta_Get_Macro_Parameter_Values(meta_parser* Parser, meta_m
 	meta_token_iter TokenIter = Meta_Begin_Simple_Token_Iter(Token->Next);
 	while (TokenIter.Token && TokenIter.Token->Type != ')') {
 		if (Parameter == NULL) {
-			Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Too many macro parameters");
+			Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Macro '%.*s' expected %d parameters, got more", (int)Macro->Name.Size, Macro->Name.Ptr, (int)Macro->ParameterCount);
 			return NULL;
 		}
         
@@ -1079,7 +1376,8 @@ function meta_token* Meta_Get_Macro_Parameter_Values(meta_parser* Parser, meta_m
 	}
     
 	if (ParameterCount != Macro->ParameterCount) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Macro parameter mismatch. Expected %d, actual %d", Macro->ParameterCount, ParameterCount);
+		meta_token* ErrorToken = TokenIter.Token ? TokenIter.Token : TokenIter.PrevToken;
+		Report_Error(Parser->Tokenizer->FilePath, ErrorToken->LineNumber, "Macro '%.*s' expected %d parameters, got %d", (int)Macro->Name.Size, Macro->Name.Ptr, (int)Macro->ParameterCount, (int)ParameterCount);
 		return NULL;
 	}
     
@@ -1116,13 +1414,44 @@ function string Meta_Parser_Get_Tag_Name(meta_tag_list Tags, s64 Index) {
 }
 
 function string Meta_Parser_Get_Tag_Value(meta_tag_list Tags, string Name) {
-	string Result = String_Empty();
-	for (meta_tag* Tag = Tags.First; Tag; Tag = Tag->Next) {
-		if (String_Equals(Tag->Name, Name)) {
-			return Tag->Values.First->Value;
+	meta_tag* Tag = Meta_Find_Tag(&Tags, Name);
+	if (!Tag || !Tag->Values.First) return String_Empty();
+	return Tag->Values.First->Value;
+}
+
+function b32 Meta_Try_Get_Template_Argument(string Type, size_t Index, string* OutArgument) {
+	size_t Open = String_Find_First_Char(Type, '<');
+	if (Open == STRING_INVALID_INDEX || Open + 1 >= Type.Size) return false;
+
+	size_t Depth = 1;
+	size_t ArgStart = Open + 1;
+	size_t ArgIndex = 0;
+	for (size_t i = Open + 1; i < Type.Size; i++) {
+		char Char = Type.Ptr[i];
+		if (Char == '<') {
+			Depth++;
+		} else if (Char == '>') {
+			if (Depth == 0) return false;
+			Depth--;
+			if (Depth == 0) {
+				if (ArgIndex != Index) return false;
+				string Argument = String_Trim_Whitespace(String_Substr(Type, ArgStart, i));
+				if (String_Is_Empty(Argument)) return false;
+				*OutArgument = Argument;
+				return true;
+			}
+		} else if (Char == ',' && Depth == 1) {
+			if (ArgIndex == Index) {
+				string Argument = String_Trim_Whitespace(String_Substr(Type, ArgStart, i));
+				if (String_Is_Empty(Argument)) return false;
+				*OutArgument = Argument;
+				return true;
+			}
+			ArgIndex++;
+			ArgStart = i + 1;
 		}
 	}
-	return Result;
+	return false;
 }
 
 function string Meta_Parser_Get_Struct_Type(meta_struct_type* Struct, size_t Index) {
@@ -1140,14 +1469,48 @@ function string Meta_Parser_Get_Struct_Type(meta_struct_type* Struct, size_t Ind
 	return Result;
 }
 
-function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, meta_for_loop_replacement Replacement, meta_for_loop_entry* Entry, string* OutResult) {
+function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, meta_for_loop_replacement Replacement, meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry, string* OutResult);
+
+function b32 Meta_Read_Replacement_Argument(meta_parser* Parser, meta_replacement_arg* Argument, meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry, string* OutValue) {
+	if (!Argument->Replacement) {
+		*OutValue = Argument->Value;
+		return true;
+	}
+
+	meta_token* Nested = Argument->Replacement;
+	meta_tokenizer* Tokenizer = Parser->Tokenizer;
+	meta_for_loop_replacement_metadata* ReplacementTypeMeta;
+	if (!Hashmap_Find(&G_MetaForLoopReplacementsMetadataMap, &Nested->Identifier, &ReplacementTypeMeta)) {
+		Report_Error(Tokenizer->FilePath, Nested->LineNumber, "Invalid replacement type '%.*s'", Nested->Identifier.Size, Nested->Identifier.Ptr);
+		return false;
+	}
+
+	size_t Offset = Nested->StackUpwardOffset;
+	if (Offset > ContextIndex) {
+		Report_Error(Tokenizer->FilePath, Nested->LineNumber, "Replacement '%.*s' stack offset %d is too large. The enclosing META_FOR allows an offset up to %d",
+			(int)Nested->Identifier.Size, Nested->Identifier.Ptr, (int)Offset, (int)ContextIndex);
+		return false;
+	}
+
+	size_t NestedIndex = ContextIndex - Offset;
+	meta_for_loop_context* Context = &ForLoopStack->Stack[NestedIndex];
+	if (!(ReplacementTypeMeta->SupportFlag & Context->SupportFlag)) {
+		Report_Error(Tokenizer->FilePath, Nested->LineNumber, "'%.*s' is not valid for %.*s entries",
+			(int)Nested->Identifier.Size, Nested->Identifier.Ptr, (int)Context->TypeStr.Size, Context->TypeStr.Ptr);
+		return false;
+	}
+
+	return Meta_Get_Replacement_Value(Parser, Nested, ReplacementTypeMeta->Replacement, ForLoopStack, NestedIndex, Context->CurrentEntry, OutValue);
+}
+
+function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, meta_for_loop_replacement Replacement, meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry, string* OutResult) {
 	meta_tokenizer* Tokenizer = Parser->Tokenizer;
 	string ReplacementValue = String_Empty();
 	
 	switch (Replacement) {
 		case META_FOR_LOOP_REPLACEMENT_ENTRY_NAME: {
-			if (String_Is_Empty(Entry->Name)) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Variable does not have a valid name");
+			if (!Entry || String_Is_Empty(Entry->Name)) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "The current META_FOR entry does not have a name");
 				return false;
 			}
             
@@ -1163,37 +1526,68 @@ function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, 
 		} break;
         
 		case META_FOR_LOOP_REPLACEMENT_GET_TAG_VALUE: {
-			if (Token->Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_GET_TAG_VALUE. Expected '1', got '%d'", Token->Parameters.Count);
+			if (Token->Parameters.Count != 1 && Token->Parameters.Count != 2) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 1 or 2 parameters, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
 				return false;
 			}
             
-			string Parameter = Token->Parameters.First->String;
-            
-			ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, 
-										   Meta_Parser_Get_Tag_Value(Entry->Tags, Parameter));
-			if (String_Is_Empty(ReplacementValue)) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Could not find a tag with the name '%.*s'", Parameter.Size, Parameter.Ptr);
+			string Parameter;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &Parameter)) {
 				return false;
+			}
+
+			if (Token->Parameters.Count == 1) {
+				if (!Entry) {
+					Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s is not on a META_FOR entry", (int)Token->Identifier.Size, Token->Identifier.Ptr);
+					return false;
+				}
+				meta_tag* Tag = Meta_Find_Tag(&Entry->Tags, Parameter);
+				if (!Tag) {
+					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Could not find tag '%.*s'", (int)Parameter.Size, Parameter.Ptr);
+					return false;
+				}
+				if (!Tag->Values.First || String_Is_Empty(Tag->Values.First->Value)) {
+					Report_Error(Tokenizer->FilePath, Token->LineNumber, "Tag '%.*s' has no value", (int)Parameter.Size, Parameter.Ptr);
+					return false;
+				}
+				ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, Tag->Values.First->Value);
+			} else {
+				string TagName;
+				if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First->Next, ForLoopStack, ContextIndex, Entry, &TagName)) {
+					return false;
+				}
+
+				string TagValue;
+				if (!Meta_Try_Get_Struct_Tag_Value(Parser, Parameter, TagName, Token->LineNumber, &TagValue)) {
+					return false;
+				}
+				ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, TagValue);
 			}
 		} break;
         
 		case META_FOR_LOOP_REPLACEMENT_SHORT_NAME_SUBSTR_CHAR: {
 			if (Token->Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_ENTRY_SHORT_NAME_SUBSTR_CHAR. Expected '1', got '%d'", Token->Parameters.Count);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 1 parameter, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
 				return false;
 			}
             
-			string Parameter = Token->Parameters.First->String;
+			string Parameter;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &Parameter)) {
+				return false;
+			}
 			if (Parameter.Size != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid parameter entry for META_ENTRY_SHORT_NAME_SUBSTR_CHAR. Expected char, got a string '%.*s' instead", Parameter.Size, Parameter.Size);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected a single character, got '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Parameter.Size, Parameter.Ptr);
 				return false;
 			}
             
+			if (!Entry) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s is not on a META_FOR entry", (int)Token->Identifier.Size, Token->Identifier.Ptr);
+				return false;
+			}
 			string ShortName = Entry->ShortName;
 			size_t CharEntry = String_Find_First_Char(ShortName, Parameter.Ptr[0]);
 			if (CharEntry == STRING_INVALID_INDEX) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Could not find '_' in short name entry '%.*s'", Parameter.Ptr[0], ShortName.Size, ShortName.Ptr);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s could not find '%c' in '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr, Parameter.Ptr[0], (int)ShortName.Size, ShortName.Ptr);
 				return false;
 			}
             
@@ -1205,21 +1599,28 @@ function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, 
 		case META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_LAST_CHAR:
 		case META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_AFTER_CHAR: {
 			if (Token->Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_ENTRY_SHORT_NAME_SUBSTR_CHAR. Expected '1', got '%d'", Token->Parameters.Count);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 1 parameter, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
 				return false;
 			}
             
-			string Parameter = Token->Parameters.First->String;
+			string Parameter;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &Parameter)) {
+				return false;
+			}
 			if (Parameter.Size != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid parameter entry for META_ENTRY_SHORT_NAME_SUBSTR_CHAR. Expected char, got a string '%.*s' instead", Parameter.Size, Parameter.Size);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected a single character, got '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Parameter.Size, Parameter.Ptr);
 				return false;
 			}
             
+			if (!Entry) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s is not on a META_FOR entry", (int)Token->Identifier.Size, Token->Identifier.Ptr);
+				return false;
+			}
 			string Type = Entry->Type;
 			size_t CharIndex = Replacement == META_FOR_LOOP_REPLACEMENT_TYPE_SUBSTR_LAST_CHAR ? 
 				String_Find_Last_Char(Type, Parameter.Ptr[0]) : String_Find_First_Char(Type, Parameter.Ptr[0]);
 			if (CharIndex == STRING_INVALID_INDEX) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Could not find '_' in type entry '%.*s'", Type.Size, Type.Ptr);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s could not find '%c' in type '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr, Parameter.Ptr[0], (int)Type.Size, Type.Ptr);
 				return false;
 			}
             
@@ -1235,29 +1636,123 @@ function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, 
         
 		case META_FOR_LOOP_REPLACEMENT_VARIABLE_TYPE: {
 			if (Token->Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_ENTRY_VARIABLE_TYPE. Expected '1', got '%d'", Token->Parameters.Count);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 1 parameter, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
 				return false;
 			}
             
-			f64 Value;
-			if (!Try_Parse_F64(Token->Parameters.First->String, &Value) && Value > 0) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid parameter entry for META_ENTRY_VARIABLE_TYPE. Expected number, got a string '%.*s' instead", Token->Parameters.First->String.Size, Token->Parameters.First->String.Ptr);
+			string Parameter;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &Parameter)) {
+				return false;
+			}
+
+			s64 Index;
+			if (!Try_Parse_S64(Parameter, &Index) || Index < 0) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected a non-negative integer, got '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Parameter.Size, Parameter.Ptr);
 				return false;
 			}
             
 			meta_struct_type* Struct;
-			if (!Meta_Parser_Is_Struct(Parser, Entry->Type, &Struct)) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Type '%.*s' must be a struct for META_ENTRY_VARIABLE_TYPE", Entry->Type.Size, Entry->Type.Ptr);
+			if (!Entry || !Meta_Parser_Is_Struct(Parser, Entry->Type, &Struct)) {
+				string TypeName = Entry ? Entry->Type : String_Empty();
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Type '%.*s' must be a struct for %.*s", (int)TypeName.Size, TypeName.Ptr, (int)Token->Identifier.Size, Token->Identifier.Ptr);
 				return false;
 			}
             
-			string Type = Meta_Parser_Get_Struct_Type(Struct, (size_t)Value);
+			string Type = Meta_Parser_Get_Struct_Type(Struct, (size_t)Index);
 			if (String_Is_Empty(Type)) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Struct does not have a '%d' entry.", (size_t)Value);
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Struct '%.*s' does not have an entry at index %d", (int)Struct->Name.Size, Struct->Name.Ptr, (int)Index);
 				return false;
 			}
 			
 			ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, Type);
+		} break;
+
+		case META_FOR_LOOP_REPLACEMENT_GET_TEMPLATE_TYPE: {
+			if (Token->Parameters.Count != 2) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 2 parameters, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
+				return false;
+			}
+
+			string Type;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &Type)) {
+				return false;
+			}
+
+			string Parameter;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First->Next, ForLoopStack, ContextIndex, Entry, &Parameter)) {
+				return false;
+			}
+
+			s64 Index;
+			if (!Try_Parse_S64(Parameter, &Index) || Index < 0) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected a non-negative integer, got '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Parameter.Size, Parameter.Ptr);
+				return false;
+			}
+
+			string TemplateType;
+			if (!Meta_Try_Get_Template_Argument(Type, (size_t)Index, &TemplateType)) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Type '%.*s' does not have template argument %d", Type.Size, Type.Ptr, (int)Index);
+				return false;
+			}
+
+			ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, TemplateType);
+		} break;
+
+		case META_FOR_LOOP_REPLACEMENT_GET_FUNCTION_RETURN_TYPE: {
+			if (Token->Parameters.Count != 1) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 1 parameter, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
+				return false;
+			}
+
+			string FunctionName;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &FunctionName)) {
+				return false;
+			}
+
+			meta_function_type* Function = NULL;
+			size_t FunctionCount = Meta_Parser_Count_Functions(Parser, FunctionName, &Function);
+			if (FunctionCount == 0) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Could not find function '%.*s'", FunctionName.Size, FunctionName.Ptr);
+				return false;
+			}
+			if (FunctionCount != 1) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Function '%.*s' has multiple overloads", FunctionName.Size, FunctionName.Ptr);
+				return false;
+			}
+
+			ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, Function->ReturnType);
+		} break;
+
+		case META_FOR_LOOP_REPLACEMENT_BASE_TYPE: {
+			if (Token->Parameters.Count != 1) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 1 parameter, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
+				return false;
+			}
+
+			string Parameter;
+			if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &Parameter)) {
+				return false;
+			}
+
+			string Base = Meta_Strip_One_Pointer(Parameter);
+			if (String_Is_Empty(Base)) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "META_BASE_TYPE expected a type");
+				return false;
+			}
+			ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, Base);
+		} break;
+
+		case META_FOR_LOOP_REPLACEMENT_ENTRY_DEFAULT_VALUE: {
+			if (Token->Parameters.Count != 0) {
+				Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected 0 parameters, got %d", (int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
+				return false;
+			}
+
+			if (!String_Is_Empty(Entry->DefaultValue)) {
+				ReplacementValue = String_Copy((allocator*)Tokenizer->Arena, Entry->DefaultValue);
+			} else {
+				ReplacementValue = String_Lit("META_ZERO_INIT");
+			}
 		} break;
         
 		Invalid_Default_Case;
@@ -1279,28 +1774,29 @@ function b32 Meta_Replace_Next_For_Token(meta_parser* Parser, meta_token_iter* T
 			return false;
 		}
         
-		if (ForLoopStack->Count == (size_t)-1) {
-			//todo: Error message sucks
-			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Invalid for loop replacement");
+		if (!ForLoopStack || ForLoopStack->Count == 0) {
+			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Replacement '%.*s' is not inside a META_FOR", (int)ReplacementName.Size, ReplacementName.Ptr);
 			return false;
 		}
         
 		size_t ContextIndex = ForLoopStack->Count - 1;
         
 		size_t StackUpwardOffset = TokenIter->Token->StackUpwardOffset;
-		if (((s64)ContextIndex - (s64)StackUpwardOffset) < 0) {
-			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Invalid replacement stack offset value. Offset is '%d' and value cannot exceed more tha '%d'", StackUpwardOffset, ContextIndex);
+		if (StackUpwardOffset > ContextIndex) {
+			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Replacement '%.*s' stack offset %d is too large. The enclosing META_FOR allows an offset up to %d",
+				(int)ReplacementName.Size, ReplacementName.Ptr, (int)StackUpwardOffset, (int)ContextIndex);
 			return false;
 		}
         
 		meta_for_loop_context* Context = &ForLoopStack->Stack[ContextIndex - StackUpwardOffset];
 		if (!(ReplacementTypeMeta->SupportFlag & Context->SupportFlag)) {
-			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Invalid %.*s replacement type flag '%.*s'", ForLoopStack->CurrentContext->TypeStr.Size, ForLoopStack->CurrentContext->TypeStr.Ptr, ReplacementName.Size, ReplacementName.Ptr);
+			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "'%.*s' is not valid for %.*s entries",
+				(int)ReplacementName.Size, ReplacementName.Ptr, (int)Context->TypeStr.Size, Context->TypeStr.Ptr);
 			return false;
 		}
         
 		string ReplacementValue;
-		if (!Meta_Get_Replacement_Value(Parser, TokenIter->Token, ReplacementTypeMeta->Replacement, Context->CurrentEntry, &ReplacementValue)) {
+		if (!Meta_Get_Replacement_Value(Parser, TokenIter->Token, ReplacementTypeMeta->Replacement, ForLoopStack, ContextIndex - StackUpwardOffset, Context->CurrentEntry, &ReplacementValue)) {
 			return false;
 		}
         
@@ -1393,28 +1889,149 @@ function meta_token* Meta_Parse_For_Params(meta_parser* Parser, meta_token* Toke
 	return TokenIter.Token;
 }
 
+function b32 Meta_Copy_Replacement_Arguments(meta_parser* Parser, meta_replacement_arg_list* Src, meta_replacement_arg_list* Dst) {
+	Memory_Clear(Dst, sizeof(meta_replacement_arg_list));
+
+	for (meta_replacement_arg* Arg = Src->First; Arg; Arg = Arg->Next) {
+		meta_replacement_arg* Copy = Arena_Push_Struct(Parser->Arena, meta_replacement_arg);
+
+		if (Arg->Replacement) {
+			meta_token_list ParamTokens = { 0 };
+			if (Hashmap_Find(&Parser->MacroParamMap, &Arg->Replacement->Identifier, &ParamTokens)) {
+				if (ParamTokens.Count != 1 || ParamTokens.First->Type != META_TOKEN_TYPE_IDENTIFIER) {
+					Report_Error(Parser->Tokenizer->FilePath, Arg->Replacement->LineNumber, "Macro parameter '%.*s' must expand to one identifier when used as a replacement argument", Arg->Replacement->Identifier.Size, Arg->Replacement->Identifier.Ptr);
+					return false;
+				}
+				Copy->Value = Meta_Get_Replacement_Identifier(Parser->Arena, Arg->Replacement->Flags, ParamTokens.First->Identifier);
+			} else {
+				meta_token* Nested = Meta_Allocate_Token(Parser->Tokenizer, Arg->Replacement->Type);
+				Meta_Copy_Token_Fields(Nested, Arg->Replacement);
+				if (Arg->Replacement->Parameters.Count) {
+					if (!Meta_Copy_Replacement_Arguments(Parser, &Arg->Replacement->Parameters, &Nested->Parameters)) {
+						return false;
+					}
+				}
+				Copy->Replacement = Nested;
+			}
+		} else {
+			Copy->Value = Arg->Value;
+		}
+
+		SLL_Push_Back(Dst->First, Dst->Last, Copy);
+		Dst->Count++;
+	}
+
+	return true;
+}
+
+function b32 Meta_Replacement_Args_Are_Concrete(meta_replacement_arg_list* Arguments) {
+	for (meta_replacement_arg* Arg = Arguments->First; Arg; Arg = Arg->Next) {
+		if (Arg->Replacement) return false;
+	}
+	return true;
+}
+
+// Replacements inside a META_IF / META_ELIF / META_ELSE body are resolved only
+// after that branch is selected. Flattening them during macro substitution
+// evaluates dead branches, so a missing tag there is a hard error.
+struct meta_macro_branch_tracker {
+	b32 PendingBody;
+	size_t BraceDepth;
+	size_t BodyCount;
+	size_t CloseBraceDepth[32];
+};
+
+function void Meta_Macro_Branch_Tracker_See(meta_macro_branch_tracker* Tracker, meta_token* Token) {
+	if (Token->Type == META_TOKEN_TYPE_IF ||
+		Token->Type == META_TOKEN_TYPE_ELIF ||
+		Token->Type == META_TOKEN_TYPE_ELSE) {
+		Tracker->PendingBody = true;
+		return;
+	}
+
+	if (Token->Type == '{') {
+		Tracker->BraceDepth++;
+		if (Tracker->PendingBody) {
+			Assert(Tracker->BodyCount < Array_Count(Tracker->CloseBraceDepth));
+			Tracker->CloseBraceDepth[Tracker->BodyCount++] = Tracker->BraceDepth;
+			Tracker->PendingBody = false;
+		}
+		return;
+	}
+
+	if (Token->Type == '}') {
+		if (Tracker->BodyCount && Tracker->BraceDepth == Tracker->CloseBraceDepth[Tracker->BodyCount - 1]) {
+			Tracker->BodyCount--;
+		}
+		if (Tracker->BraceDepth) Tracker->BraceDepth--;
+	}
+}
+
+function b32 Meta_Flatten_Concrete_Replacement(meta_parser* Parser, meta_token* Token) {
+	if (Token->Type != META_TOKEN_TYPE_REPLACEMENT) return true;
+	if (!Meta_Replacement_Args_Are_Concrete(&Token->Parameters)) return true;
+
+	meta_for_loop_replacement_metadata* ReplacementTypeMeta;
+	if (!Hashmap_Find(&G_MetaForLoopReplacementsMetadataMap, &Token->Identifier, &ReplacementTypeMeta)) {
+		return true;
+	}
+
+	// A following identifier, as in ${base:upper}_TYPE_, has to be joined by the for-loop expander.
+	if (Token->Flags & META_TOKEN_FLAG_HAS_NEXT_IDENTIFIER) {
+		return true;
+	}
+
+	string Value = String_Empty();
+	if (ReplacementTypeMeta->Replacement == META_FOR_LOOP_REPLACEMENT_BASE_TYPE && Token->Parameters.Count == 1) {
+		Value = Meta_Strip_One_Pointer(Token->Parameters.First->Value);
+		if (String_Is_Empty(Value)) {
+			Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "META_BASE_TYPE expected a type");
+			return false;
+		}
+	} else if (ReplacementTypeMeta->Replacement == META_FOR_LOOP_REPLACEMENT_GET_TAG_VALUE && Token->Parameters.Count == 2) {
+		string Type = Token->Parameters.First->Value;
+		string TagName = Token->Parameters.First->Next->Value;
+		if (!Meta_Try_Get_Struct_Tag_Value(Parser, Type, TagName, Token->LineNumber, &Value)) {
+			return false;
+		}
+	} else {
+		return true;
+	}
+
+	Token->Type = META_TOKEN_TYPE_IDENTIFIER;
+	Token->Identifier = Meta_Get_Replacement_Identifier(Parser->Tokenizer->Arena, Token->Flags, Value);
+	Memory_Clear(&Token->Parameters, sizeof(meta_replacement_arg_list));
+	return true;
+}
+
 function meta_token* Meta_Parse_And_Expand_Macro(meta_parser* Parser, meta_macro* Macro, meta_token* MacroToken, meta_token_list* NewTokens, meta_for_loop_context_stack* ForLoopStack) {
 	Assert(MacroToken->Type == META_TOKEN_TYPE_IDENTIFIER && String_Equals(Macro->Name, MacroToken->Identifier));
     
 	meta_tokenizer* Tokenizer = Parser->Tokenizer;
     
 	meta_token* Token = NULL;
+	meta_token* CloseParen = NULL;
 	if (ForLoopStack) {
 		meta_token_list NewMacroTokens = { 0 };
-		Token = Meta_Parse_For_Params(Parser, MacroToken->Next, ForLoopStack, &NewMacroTokens);
-		if (!Token) return NULL;
+		CloseParen = Meta_Parse_For_Params(Parser, MacroToken->Next, ForLoopStack, &NewMacroTokens);
+		if (!CloseParen) return NULL;
 		meta_token* EndToken = Meta_Get_Macro_Parameter_Values(Parser, Macro, NewMacroTokens.First);
 		if (!EndToken) return NULL;
-		Token = Token->Next;
+		Token = CloseParen->Next;
 	} else {
 		meta_token_iter TokenIter = Meta_Begin_Simple_Token_Iter(MacroToken->Next);
-		Token = Meta_Get_Macro_Parameter_Values(Parser, Macro, TokenIter.Token);
-		if (!Token) { return NULL; }
-		Token = Token->Next;
+		CloseParen = Meta_Get_Macro_Parameter_Values(Parser, Macro, TokenIter.Token);
+		if (!CloseParen) { return NULL; }
+		Token = CloseParen->Next;
 	}
     
 	if (!Meta_Check_Token(Token, ';')) {
-		Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "Unexpected end of macro. Expected ';' after ')'");
+		size_t Line = Token ? Token->LineNumber : CloseParen->LineNumber;
+		if (Token) {
+			Report_Error(Parser->Tokenizer->FilePath, Line, "Expected ';' after macro call, got '%.*s'", (int)Token->Identifier.Size, Token->Identifier.Ptr);
+		} else {
+			Report_Error(Parser->Tokenizer->FilePath, Line, "Expected ';' after macro call");
+		}
 		return NULL;
 	}
     
@@ -1430,9 +2047,11 @@ function meta_token* Meta_Parse_And_Expand_Macro(meta_parser* Parser, meta_macro
 	do {
         
 		FoundReplacements = false;
+		meta_macro_branch_tracker BranchTracker = { 0 };
         
 		meta_token_iter MacroTokenIter = Meta_Begin_Token_Iter(&MacroTokenList);
 		while(Meta_Token_Iter_Is_Valid(&MacroTokenIter)) {
+			Meta_Macro_Branch_Tracker_See(&BranchTracker, MacroTokenIter.Token);
             
 			meta_token_list ReplacementTokens = { 0 };
 			b32 ReplaceToken = ((MacroTokenIter.Token->Type == META_TOKEN_TYPE_REPLACEMENT) &&
@@ -1474,28 +2093,45 @@ function meta_token* Meta_Parse_And_Expand_Macro(meta_parser* Parser, meta_macro
 				}
 				Assert(SrcToken == ReplacementTokens.Last);
                 
-				if (MacroTokenIter.Token->Flags & META_TOKEN_FLAG_HAS_NEXT_IDENTIFIER) {
-					meta_token* LastToken = NewTokens->Last;
-                    
-					//Could be another replacement token that will be combined
-					if (LastToken->Type != META_TOKEN_TYPE_REPLACEMENT) {
-						Assert(LastToken->Type == META_TOKEN_TYPE_IDENTIFIER);
-                        
-						Meta_Token_Iter_Move_Next(&MacroTokenIter);
-						Assert(MacroTokenIter.Token);
-                        
-						meta_token* NextToken = MacroTokenIter.Token;
-						Assert(NextToken->Type == META_TOKEN_TYPE_IDENTIFIER);
-						LastToken->Identifier = String_Concat((allocator*)Tokenizer->Arena, LastToken->Identifier, NextToken->Identifier);
-					}
+				if (MacroTokenIter.Token->Flags & META_TOKEN_FLAG_HAS_NEXT_IDENTIFIER &&
+					NewTokens->Last && NewTokens->Last->Type == META_TOKEN_TYPE_IDENTIFIER) {
+					// Only glue when the argument ends on an identifier, as in ${type}Pool.
+					// An argument like String_Lit("Name") ends on ')'; .Size stays its own token.
+					Meta_Token_Iter_Move_Next(&MacroTokenIter);
+					Assert(MacroTokenIter.Token);
+					Assert(MacroTokenIter.Token->Type == META_TOKEN_TYPE_IDENTIFIER);
+					Meta_Macro_Branch_Tracker_See(&BranchTracker, MacroTokenIter.Token);
+					NewTokens->Last->Identifier = String_Concat((allocator*)Tokenizer->Arena, NewTokens->Last->Identifier, MacroTokenIter.Token->Identifier);
 				}
                 
 			} else {
 				meta_token* NewToken = Meta_Allocate_Token(Tokenizer, MacroTokenIter.Token->Type);
 				Meta_Copy_Token_Fields(NewToken, MacroTokenIter.Token);
-                
-				DLL_Push_Back(NewTokens->First, NewTokens->Last, NewToken);
-				NewTokens->Count++;
+				if (NewToken->Type == META_TOKEN_TYPE_REPLACEMENT && NewToken->Parameters.Count) {
+					meta_replacement_arg_list Resolved = { 0 };
+					if (!Meta_Copy_Replacement_Arguments(Parser, &MacroTokenIter.Token->Parameters, &Resolved)) {
+						return NULL;
+					}
+					NewToken->Parameters = Resolved;
+					// Branch bodies stay as replacements until META_IF selects one.
+					if (!BranchTracker.BodyCount) {
+						if (!Meta_Flatten_Concrete_Replacement(Parser, NewToken)) {
+							return NULL;
+						}
+					}
+				}
+
+				// ${META_BASE_TYPE(type):pascal} is flattened here, before the for expander
+				// can join it. Glue it onto the previous identifier, as in Serialize_${type}.
+				if ((NewToken->Flags & META_TOKEN_FLAG_HAS_PREV_IDENTIFIER) &&
+					NewToken->Type == META_TOKEN_TYPE_IDENTIFIER &&
+					NewTokens->Last && NewTokens->Last->Type == META_TOKEN_TYPE_IDENTIFIER) {
+					NewTokens->Last->Identifier = String_Concat((allocator*)Tokenizer->Arena, NewTokens->Last->Identifier, NewToken->Identifier);
+					SLL_Push_Front(Tokenizer->FreeTokens, NewToken);
+				} else {
+					DLL_Push_Back(NewTokens->First, NewTokens->Last, NewToken);
+					NewTokens->Count++;
+				}
 			}
             
 			Meta_Token_Iter_Move_Next(&MacroTokenIter);
@@ -1561,7 +2197,7 @@ function meta_token* Meta_Parse_Tags(meta_parser* Parser, meta_token* Token, met
 		Meta_Token_Iter_Move_Next(&TokenIter);
 		while (TokenIter.Token && TokenIter.Token->Type != ')') {
 			if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER)) {
-				Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected tag identifer after '%.*s'", TokenIter.PrevToken->Identifier.Size, TokenIter.PrevToken->Identifier.Ptr);
+				Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected tag identifier after '%.*s'", TokenIter.PrevToken->Identifier.Size, TokenIter.PrevToken->Identifier.Ptr);
 				return NULL;
 			}
             
@@ -1671,7 +2307,7 @@ function meta_token* Meta_Parse_Enum_Entry(meta_parser* Parser, meta_enum_type* 
     
 	Meta_Token_Iter_Move_Next(&TokenIter);
 	if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER)) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Missing enum entry name '('");
+		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Missing enum entry name after '('");
 		return NULL;
 	}
     
@@ -1679,7 +2315,7 @@ function meta_token* Meta_Parse_Enum_Entry(meta_parser* Parser, meta_enum_type* 
     
 	Meta_Token_Iter_Move_Next(&TokenIter);
 	if (!TokenIter.Token) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected end of enum declaration");
+		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected end of META_ENUM_ENTRY");
 		return NULL;
 	}
     
@@ -1723,12 +2359,12 @@ function meta_token* Meta_Parse_Enum_Entry(meta_parser* Parser, meta_enum_type* 
 	Meta_Token_Iter_Move_Next(&TokenIter);
 	if (!Meta_Check_Token(TokenIter.Token, ';')) {
 		if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER)) {
-			Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected token after variable entry. Expected 'Tags()' or ';'");
+			Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected token after enum entry. Expected 'Tags()' or ';'");
 			return NULL;
 		}
         
 		if (!String_Equals(TokenIter.Token->Identifier, String_Lit("Tags"))) {
-			Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected identifier '%.*s' after variable entry. Expected 'Tags()' or ';'", TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
+			Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected identifier '%.*s' after enum entry. Expected 'Tags()' or ';'", (int)TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
 			return NULL;
 		}
         
@@ -1744,7 +2380,8 @@ function meta_token* Meta_Parse_Enum_Entry(meta_parser* Parser, meta_enum_type* 
 	}
     
 	if (!Meta_Check_Token(TokenIter.Token, ';')) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected end of enum entry declaration. Expected ';' after ')'");
+		size_t Line = TokenIter.PrevToken ? TokenIter.PrevToken->LineNumber : 0;
+		Report_Error(Parser->Tokenizer->FilePath, Line, "Expected ';' after enum entry");
 		return NULL;
 	}
     
@@ -1852,6 +2489,82 @@ function meta_token* Meta_Parse_Variable_Entry(meta_parser* Parser, meta_struct_
 	}
     
 	Meta_Token_Iter_Move_Next(&TokenIter);
+
+	string DefaultValue = String_Empty();
+	if (Meta_Check_Token(TokenIter.Token, ',')) {
+		Meta_Token_Iter_Move_Next(&TokenIter);
+
+		sstream_writer DefaultWriter = SStream_Writer_Begin((allocator*)Scratch);
+		size_t ParenDepth = 0;
+		size_t AngleDepth = 0;
+		size_t BraceDepth = 0;
+		size_t BracketDepth = 0;
+		meta_token* PrevDefaultToken = NULL;
+		b32 GotDefault = false;
+
+		while (TokenIter.Token) {
+			b32 DepthClear = !ParenDepth && !AngleDepth && !BraceDepth && !BracketDepth;
+			if (DepthClear && (TokenIter.Token->Type == ')' || TokenIter.Token->Type == ',')) {
+				break;
+			}
+
+			if (TokenIter.Token->Type == '(') {
+				ParenDepth++;
+			} else if (TokenIter.Token->Type == ')') {
+				if (!ParenDepth) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected ')' in variable default");
+					Scratch_Release();
+					return NULL;
+				}
+				ParenDepth--;
+			} else if (TokenIter.Token->Type == '<') {
+				AngleDepth++;
+			} else if (TokenIter.Token->Type == '>') {
+				if (!AngleDepth) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected '>' in variable default");
+					Scratch_Release();
+					return NULL;
+				}
+				AngleDepth--;
+			} else if (TokenIter.Token->Type == '{') {
+				BraceDepth++;
+			} else if (TokenIter.Token->Type == '}') {
+				if (!BraceDepth) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected '}' in variable default");
+					Scratch_Release();
+					return NULL;
+				}
+				BraceDepth--;
+			} else if (TokenIter.Token->Type == '[') {
+				BracketDepth++;
+			} else if (TokenIter.Token->Type == ']') {
+				if (!BracketDepth) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected ']' in variable default");
+					Scratch_Release();
+					return NULL;
+				}
+				BracketDepth--;
+			}
+
+			if (PrevDefaultToken &&
+				PrevDefaultToken->Type == META_TOKEN_TYPE_IDENTIFIER &&
+				TokenIter.Token->Type == META_TOKEN_TYPE_IDENTIFIER) {
+				SStream_Writer_Add(&DefaultWriter, String_Lit(" "));
+			}
+			SStream_Writer_Add(&DefaultWriter, TokenIter.Token->Identifier);
+			PrevDefaultToken = TokenIter.Token;
+			GotDefault = true;
+			Meta_Token_Iter_Move_Next(&TokenIter);
+		}
+
+		if (!GotDefault || ParenDepth || AngleDepth || BraceDepth || BracketDepth) {
+			Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected a default value after ','");
+			Scratch_Release();
+			return NULL;
+		}
+
+		DefaultValue = SStream_Writer_Join(&DefaultWriter, (allocator*)Parser->Arena, String_Empty());
+	}
     
 	meta_tag_list Tags = { 0 };
     
@@ -1896,6 +2609,7 @@ function meta_token* Meta_Parse_Variable_Entry(meta_parser* Parser, meta_struct_
 	meta_variable_entry* Entry = Arena_Push_Struct(Parser->Arena, meta_variable_entry);
 	Entry->Type = String_Copy((allocator*)Parser->Arena, Type);
 	Entry->Name = String_Copy((allocator*)Parser->Arena, NameToken->Identifier);
+	Entry->DefaultValue = DefaultValue;
 	Entry->Tags = Tags;
 	Scratch_Release();
     
@@ -1946,7 +2660,8 @@ function meta_token* Meta_Parse_Enum(meta_parser* Parser, meta_token* Token) {
 	}
     
 	if (!Meta_Check_Token(TokenIter.Token, ')')) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected ')' after '%.*s'", Token->Identifier.Size, Token->Identifier.Ptr);
+		meta_token* At = TokenIter.PrevToken ? TokenIter.PrevToken : Token;
+		Report_Error(Parser->Tokenizer->FilePath, At->LineNumber, "Expected ')' after '%.*s'", (int)At->Identifier.Size, At->Identifier.Ptr);
 		return NULL;
 	}
     
@@ -1958,7 +2673,7 @@ function meta_token* Meta_Parse_Enum(meta_parser* Parser, meta_token* Token) {
     
 	hashmap* EnumMap = &Parser->EnumMap;
 	meta_enum_type* Enum = NULL;
-	if (Hashmap_Find(EnumMap, &EnumName, &Enum)) {
+	if (Hashmap_Find(EnumMap, &EnumName, &Enum) || Hashmap_Find(&Parser->ImportedEnumMap, &EnumName, &Enum)) {
 		Report_Error(Parser->Tokenizer->FilePath, NameToken->LineNumber, "Duplicate enum names '%.*s'", EnumName.Size, EnumName.Ptr);
 		return NULL;
 	}
@@ -1985,12 +2700,12 @@ function meta_token* Meta_Parse_Enum(meta_parser* Parser, meta_token* Token) {
 				//definition
                 
 				meta_macro* Macro;
-				if (Hashmap_Find(&Parser->MacroMap, &TokenIter.Token->Identifier, &Macro)) {
+				if (Meta_Parser_Find_Macro(Parser, TokenIter.Token->Identifier, &Macro)) {
 					Token = Meta_Parse_And_Replace_Macro(Parser, TokenIter.Token, Macro);
 					if (!Token) return NULL;
 					TokenIter = Meta_Begin_Simple_Token_Iter(Token);
 				} else {
-					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected identifier '%.*s'", Token->Identifier.Size, Token->Identifier.Ptr);
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected identifier '%.*s' in META_ENUM. Expected META_ENUM_ENTRY or a macro", (int)TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
 					return NULL;
 				}
 			} break;
@@ -2026,7 +2741,7 @@ function meta_token* Meta_Parse_Enum(meta_parser* Parser, meta_token* Token) {
 			} break;
             
 			default: {
-				Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected token '%.*s'", Token->Identifier.Size, Token->Identifier.Ptr);
+				Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected token '%.*s' in META_ENUM", (int)TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
 				return NULL;
 			} break;
 		}
@@ -2039,7 +2754,8 @@ function meta_token* Meta_Parse_Enum(meta_parser* Parser, meta_token* Token) {
 	}
     
 	if (!Meta_Check_Token(TokenIter.Token, '}') || BracketStackIndex) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected end of enum");
+		size_t Line = TokenIter.PrevToken ? TokenIter.PrevToken->LineNumber : Token->LineNumber;
+		Report_Error(Parser->Tokenizer->FilePath, Line, "Unexpected end of META_ENUM");
 		return NULL;
 	}
     
@@ -2081,12 +2797,12 @@ function meta_token* Meta_Parse_For_Loop_Flags(meta_parser* Parser, meta_for_loo
                 
 				meta_for_loop_flags_metadata* FlagMeta;
 				if (!Hashmap_Find(&G_MetaForLoopFlagsMetadataMap, &FlagStr, &FlagMeta)) {
-					Report_Error(Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Invalid for loop flag '%.*s'", FlagStr.Size, FlagStr.Ptr);
+					Report_Error(Tokenizer->FilePath, TokenIter.Token->LineNumber, "Invalid META_FOR flag '%.*s'", (int)FlagStr.Size, FlagStr.Ptr);
 					return NULL;
 				}
                 
 				if (!(FlagMeta->SupportFlag & Context->SupportFlag)) {
-					Report_Error(Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Invalid %.*s flag '%.*s'", Context->TypeStr.Size, Context->TypeStr.Ptr, FlagStr.Size, FlagStr.Ptr);
+					Report_Error(Tokenizer->FilePath, TokenIter.Token->LineNumber, "'%.*s' is not valid for %.*s META_FOR", (int)FlagStr.Size, FlagStr.Ptr, (int)Context->TypeStr.Size, Context->TypeStr.Ptr);
 					return NULL;
 				}
                 
@@ -2123,6 +2839,7 @@ function meta_for_loop_entries Meta_Get_Struct_Entries(arena* Arena, meta_struct
 		meta_for_loop_entry* Entry = Arena_Push_Struct(Arena, meta_for_loop_entry);
 		Entry->Name = StructEntry->Name;
 		Entry->Type = StructEntry->Type;
+		Entry->DefaultValue = StructEntry->DefaultValue;
 		Entry->Tags = StructEntry->Tags;
 		Entry->IsArray = StructEntry->IsArray;
 		Entry->IsFromParent = StructEntry->IsFromParent;
@@ -2223,7 +2940,8 @@ function meta_token* Meta_Parse_Parameters(meta_parser* Parser, meta_token* Toke
 	}
     
 	if (!Meta_Check_Token(TokenIter.Token, ')')) {
-		Report_Error(Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected ')' after routine name");
+		size_t Line = TokenIter.PrevToken ? TokenIter.PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, Line, "Expected ')' to end the parameter list");
 		return NULL;
 	}
     
@@ -2234,6 +2952,8 @@ function meta_token* Meta_Parse_Parameters(meta_parser* Parser, meta_token* Toke
 
 function meta_token* Meta_Evaluate_Routine(meta_parser* Parser, meta_for_loop_context* Context, meta_routine Routine, meta_token* Token, arena* Scratch) {
 	meta_tokenizer* Tokenizer = Parser->Tokenizer;
+	size_t LineNumber = Token->LineNumber;
+	string RoutineName = Token->Identifier;
     
 	string_list Parameters;
 	Token = Meta_Parse_Parameters(Parser, Token->Next, &Parameters, Scratch);
@@ -2242,18 +2962,25 @@ function meta_token* Meta_Evaluate_Routine(meta_parser* Parser, meta_for_loop_co
 	switch (Routine) {
 		case META_GET_FUNCTIONS_WITH_TAG: {
 			if (Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_GET_FUNCTIONS_WITH_TAG. Expected '1', got '%d'", Parameters.Count);
+				Report_Error(Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d", (int)RoutineName.Size, RoutineName.Ptr, (int)Parameters.Count);
 				return NULL;
 			}
             
 			Context->SupportFlag = META_FOR_LOOP_SUPPORT_FUNCTION;
 			Context->TypeStr = String_Lit("function");
 			Context->Entries = Meta_Get_Functions_With_Tag_Routine(Parser->Arena, (meta_function_type* *)Parser->FunctionMap.Values, Parser->FunctionMap.ItemCount, Parameters.First->String);
+			meta_for_loop_entries ImportedFunctions = Meta_Get_Functions_With_Tag_Routine(Parser->Arena, (meta_function_type* *)Parser->ImportedFunctionMap.Values, Parser->ImportedFunctionMap.ItemCount, Parameters.First->String);
+			if (!Context->Entries.First) {
+				Context->Entries = ImportedFunctions;
+			} else if (ImportedFunctions.First) {
+				Context->Entries.Last->Next = ImportedFunctions.First;
+				Context->Entries.Last = ImportedFunctions.Last;
+			}
 		} break;
 
 		case META_GET_STRUCTS_WITH_TAG: {
 			if (Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_GET_STRUCTS_WITH_TAG. Expected '1', got '%d'", Parameters.Count);
+				Report_Error(Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d", (int)RoutineName.Size, RoutineName.Ptr, (int)Parameters.Count);
 				return NULL;
 			}
             
@@ -2264,7 +2991,7 @@ function meta_token* Meta_Evaluate_Routine(meta_parser* Parser, meta_for_loop_co
         
 		case META_GET_STRUCTS_WITH_PARENT: {
 			if (Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, Token->LineNumber, "Invalid amount of parameters for META_GET_STRUCTS_WITH_PARENT. Expected '1', got '%d'", Parameters.Count);
+				Report_Error(Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d", (int)RoutineName.Size, RoutineName.Ptr, (int)Parameters.Count);
 				return NULL;
 			}
 
@@ -2278,119 +3005,243 @@ function meta_token* Meta_Evaluate_Routine(meta_parser* Parser, meta_for_loop_co
 	return Token;
 }
 
-function meta_token* Meta_Parse_If(meta_parser* Parser, meta_token* Token, meta_for_loop_context_stack* ForLoopStack, meta_for_loop_entry* Entry, meta_if_state* IfState, arena* Scratch) {
-	Assert(Token->Type == META_TOKEN_TYPE_IF);
+function b32 Meta_Parse_If_Or(meta_parser* Parser, meta_token_iter* Iter, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutValue);
+
+function b32 Meta_Parse_If_Predicate(meta_parser* Parser, meta_token_iter* Iter, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutValue) {
 	meta_tokenizer* Tokenizer = Parser->Tokenizer;
-    
-	meta_token_list NewTokens = { 0 };
-	meta_token* EndParamsToken = Meta_Parse_For_Params(Parser, Token->Next, ForLoopStack, &NewTokens);
-	if (!EndParamsToken) return NULL;
-	
-	//Parse the parameters with the new tokens 
-	meta_token_iter TokenIter = Meta_Begin_Token_Iter(&NewTokens);
-	Meta_Token_Iter_Move_Next(&TokenIter);
-    
-	if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER)) {
-		Report_Error(Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected identifier after '('");
-		return NULL;
+	if (!Meta_Check_Token(Iter->Token, META_TOKEN_TYPE_IDENTIFIER)) {
+		size_t LineNumber = Iter->PrevToken ? Iter->PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Expected predicate in META_IF");
+		return false;
 	}
-    
-	string PredicateName = TokenIter.Token->Identifier;
-	size_t LineNumber = TokenIter.Token->LineNumber;
-    
-	string_list Parameters;
-	Token = Meta_Parse_Parameters(Parser, TokenIter.Token->Next, &Parameters, Scratch);
-	if (!Token) return NULL;
-    
-	if (!Meta_Check_Token(Token, ')')) {
-		Report_Error(Tokenizer->FilePath, Token->LineNumber, "Expected ')' after predicate call");
-		return NULL;
+
+	string PredicateName = Iter->Token->Identifier;
+	size_t LineNumber = Iter->Token->LineNumber;
+	string_list Parameters = { 0 };
+	meta_token* AfterCall = Meta_Parse_Parameters(Parser, Iter->Token->Next, &Parameters, Scratch);
+	if (!AfterCall) return false;
+
+	if (!Meta_Token_Iter_Skip_To(Iter, AfterCall)) {
+		Report_Error(Tokenizer->FilePath, LineNumber, "Unexpected end of META_IF predicate '%.*s'", PredicateName.Size, PredicateName.Ptr);
+		return false;
 	}
-    
-	//Now start parsing the if statement. We will continue with the original token list
-	meta_token_iter IfTokenIter = Meta_Begin_Simple_Token_Iter(EndParamsToken->Next);
-	if (!Meta_Check_Token(IfTokenIter.Token, '{')) {
-		Report_Error(Tokenizer->FilePath, IfTokenIter.PrevToken->LineNumber, "Expected '{' after after ')'");
-		return NULL;
-	}
-    
-	Meta_Token_Iter_Move_Next(&IfTokenIter);
-    
-	size_t BracketStackIndex = 0;
-	while (IfTokenIter.Token && (IfTokenIter.Token->Type != '}' || BracketStackIndex)) {
-		if (IfTokenIter.Token->Type == '{') {
-			BracketStackIndex++;
-		}
-        
-		if (IfTokenIter.Token->Type == '}') {
-			BracketStackIndex--;
-		}
-        
-		Meta_Token_Iter_Move_Next(&IfTokenIter);
-	}
-    
-	if (!Meta_Check_Token(IfTokenIter.Token, '}') || BracketStackIndex) {
-		Report_Error(Tokenizer->FilePath, IfTokenIter.PrevToken->LineNumber, "Unexpected end of if statement");
-		return NULL;
-	}
-    
-	IfState->ElseToken = IfTokenIter.Token;
-    
-	Meta_Token_Iter_Move_Next(&IfTokenIter);
-    
-	//Check for an optional else statement
-	if (Meta_Check_Token(IfTokenIter.Token, META_TOKEN_TYPE_ELSE)) {
-		Meta_Token_Iter_Move_Next(&IfTokenIter);
-        
-		if (!Meta_Check_Token(IfTokenIter.Token, '{')) {
-			Report_Error(Tokenizer->FilePath, IfTokenIter.PrevToken->LineNumber, "Expected '{' after after 'META_ELSE'");
-			return NULL;
-		}
-        
-		BracketStackIndex = 0;
-		meta_token_iter ElseTokenIter = Meta_Begin_Simple_Token_Iter(IfTokenIter.Token->Next);
-		while (ElseTokenIter.Token && (ElseTokenIter.Token->Type != '}' || BracketStackIndex)) {
-			if (ElseTokenIter.Token->Type == '{') {
-				BracketStackIndex++;
-			}
-            
-			if (ElseTokenIter.Token->Type == '}') {
-				BracketStackIndex--;
-			}
-            
-			Meta_Token_Iter_Move_Next(&ElseTokenIter);
-		}
-        
-		if (!Meta_Check_Token(ElseTokenIter.Token, '}') || BracketStackIndex) {
-			Report_Error(Tokenizer->FilePath, ElseTokenIter.PrevToken->LineNumber, "Unexpected end of if statement");
-			return NULL;
-		}
-        
-		IfState->EndToken = ElseTokenIter.Token;
-	} else {
-		IfState->EndToken = IfState->ElseToken;
-	}
-    
+
 	meta_parser_predicate_func* PredicateFunc = Meta_Parser_Get_Predicate(PredicateName);
 	if (!PredicateFunc) {
-		Report_Error(Tokenizer->FilePath, TokenIter.Token->LineNumber, "Invalid META_IF predicate '%.*s'", PredicateName.Size, PredicateName.Ptr);
+		Report_Error(Tokenizer->FilePath, LineNumber, "Invalid META_IF predicate '%.*s'", PredicateName.Size, PredicateName.Ptr);
+		return false;
+	}
+
+	size_t ErrorCount = G_ErrorStream.NodeCount;
+	*OutValue = PredicateFunc(Parser, ForLoopStack, Parameters, LineNumber);
+	if (G_ErrorStream.NodeCount != ErrorCount) return false;
+	return true;
+}
+
+function b32 Meta_Parse_If_Primary(meta_parser* Parser, meta_token_iter* Iter, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutValue) {
+	if (Meta_Check_Token(Iter->Token, '(')) {
+		Meta_Token_Iter_Move_Next(Iter);
+		if (!Meta_Parse_If_Or(Parser, Iter, ForLoopStack, Scratch, OutValue)) return false;
+		if (!Meta_Check_Token(Iter->Token, ')')) {
+			size_t LineNumber = Iter->Token ? Iter->Token->LineNumber : (Iter->PrevToken ? Iter->PrevToken->LineNumber : 0);
+			Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Expected ')' after predicate expression");
+			return false;
+		}
+		Meta_Token_Iter_Move_Next(Iter);
+		return true;
+	}
+	return Meta_Parse_If_Predicate(Parser, Iter, ForLoopStack, Scratch, OutValue);
+}
+
+function b32 Meta_Parse_If_Unary(meta_parser* Parser, meta_token_iter* Iter, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutValue) {
+	if (Meta_Check_Token(Iter->Token, '!')) {
+		Meta_Token_Iter_Move_Next(Iter);
+		b32 Value;
+		if (!Meta_Parse_If_Unary(Parser, Iter, ForLoopStack, Scratch, &Value)) return false;
+		*OutValue = !Value;
+		return true;
+	}
+	return Meta_Parse_If_Primary(Parser, Iter, ForLoopStack, Scratch, OutValue);
+}
+
+function b32 Meta_Parse_If_And(meta_parser* Parser, meta_token_iter* Iter, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutValue) {
+	b32 Value;
+	if (!Meta_Parse_If_Unary(Parser, Iter, ForLoopStack, Scratch, &Value)) return false;
+	while (Meta_Check_Token(Iter->Token, META_TOKEN_TYPE_LOG_AND)) {
+		Meta_Token_Iter_Move_Next(Iter);
+		b32 Right;
+		if (!Meta_Parse_If_Unary(Parser, Iter, ForLoopStack, Scratch, &Right)) return false;
+		Value = (b32)(Value && Right);
+	}
+	*OutValue = Value;
+	return true;
+}
+
+function b32 Meta_Parse_If_Or(meta_parser* Parser, meta_token_iter* Iter, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutValue) {
+	b32 Value;
+	if (!Meta_Parse_If_And(Parser, Iter, ForLoopStack, Scratch, &Value)) return false;
+	while (Meta_Check_Token(Iter->Token, META_TOKEN_TYPE_LOG_OR)) {
+		Meta_Token_Iter_Move_Next(Iter);
+		b32 Right;
+		if (!Meta_Parse_If_And(Parser, Iter, ForLoopStack, Scratch, &Right)) return false;
+		Value = (b32)(Value || Right);
+	}
+	*OutValue = Value;
+	return true;
+}
+
+function b32 Meta_Eval_Branch_Predicate(meta_parser* Parser, meta_token* KeywordToken, meta_for_loop_context_stack* ForLoopStack, arena* Scratch, b32* OutPassed, meta_token** OutCloseParen) {
+	meta_token_list NewTokens = { 0 };
+	meta_token* EndParamsToken = Meta_Parse_For_Params(Parser, KeywordToken->Next, ForLoopStack, &NewTokens);
+	if (!EndParamsToken) return false;
+
+	meta_token_iter TokenIter = Meta_Begin_Token_Iter(&NewTokens);
+	Meta_Token_Iter_Move_Next(&TokenIter);
+
+	if (!Meta_Parse_If_Or(Parser, &TokenIter, ForLoopStack, Scratch, OutPassed)) return false;
+	if (!Meta_Check_Token(TokenIter.Token, ')')) {
+		size_t LineNumber = TokenIter.Token ? TokenIter.Token->LineNumber : KeywordToken->LineNumber;
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Expected ')' after predicate expression");
+		return false;
+	}
+
+	*OutCloseParen = EndParamsToken;
+	return true;
+}
+
+function b32 Meta_Scan_Branch_Body(meta_tokenizer* Tokenizer, meta_token_iter* Iter, meta_token** OutBodyEnd) {
+	if (!Meta_Check_Token(Iter->Token, '{')) {
+		size_t LineNumber = Iter->PrevToken ? Iter->PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Expected '{' after branch predicate");
+		return false;
+	}
+
+	Meta_Token_Iter_Move_Next(Iter);
+	size_t Depth = 0;
+	while (Iter->Token && (Iter->Token->Type != '}' || Depth)) {
+		if (Iter->Token->Type == '{') Depth++;
+		if (Iter->Token->Type == '}') Depth--;
+		Meta_Token_Iter_Move_Next(Iter);
+	}
+
+	if (!Meta_Check_Token(Iter->Token, '}') || Depth) {
+		size_t LineNumber = Iter->PrevToken ? Iter->PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Unexpected end of if statement");
+		return false;
+	}
+
+	*OutBodyEnd = Iter->Token;
+	Meta_Token_Iter_Move_Next(Iter);
+	return true;
+}
+
+function void Meta_If_Add_Branch(meta_parser* Parser, meta_if_state* State, b32 Passed, meta_token* BodyEnd) {
+	meta_if_branch* Branch = Arena_Push_Struct(Parser->Arena, meta_if_branch);
+	Branch->Passed = Passed;
+	Branch->BodyEnd = BodyEnd;
+	SLL_Push_Back(State->FirstBranch, State->LastBranch, Branch);
+}
+
+function meta_token* Meta_Parse_If(meta_parser* Parser, meta_token* Token, meta_for_loop_context_stack* ForLoopStack, meta_if_state* IfState, arena* Scratch) {
+	Assert(Token->Type == META_TOKEN_TYPE_IF);
+	meta_tokenizer* Tokenizer = Parser->Tokenizer;
+	Memory_Clear(IfState, sizeof(meta_if_state));
+
+	b32 Passed = false;
+	meta_token* CloseParen = NULL;
+	if (!Meta_Eval_Branch_Predicate(Parser, Token, ForLoopStack, Scratch, &Passed, &CloseParen)) return NULL;
+
+	meta_token* FirstBodyOpen = CloseParen->Next;
+	meta_token_iter BodyIter = Meta_Begin_Simple_Token_Iter(FirstBodyOpen);
+	meta_token* BodyEnd = NULL;
+	if (!Meta_Scan_Branch_Body(Tokenizer, &BodyIter, &BodyEnd)) return NULL;
+	Meta_If_Add_Branch(Parser, IfState, Passed, BodyEnd);
+
+	while (Meta_Check_Token(BodyIter.Token, META_TOKEN_TYPE_ELIF)) {
+		meta_token* ElifToken = BodyIter.Token;
+		if (!Meta_Eval_Branch_Predicate(Parser, ElifToken, ForLoopStack, Scratch, &Passed, &CloseParen)) return NULL;
+		BodyIter = Meta_Begin_Simple_Token_Iter(CloseParen->Next);
+		if (!Meta_Scan_Branch_Body(Tokenizer, &BodyIter, &BodyEnd)) return NULL;
+		Meta_If_Add_Branch(Parser, IfState, Passed, BodyEnd);
+	}
+
+	if (Meta_Check_Token(BodyIter.Token, META_TOKEN_TYPE_ELSE)) {
+		Meta_Token_Iter_Move_Next(&BodyIter);
+		if (!Meta_Scan_Branch_Body(Tokenizer, &BodyIter, &BodyEnd)) return NULL;
+		Meta_If_Add_Branch(Parser, IfState, true, BodyEnd);
+	}
+
+	if (Meta_Check_Token(BodyIter.Token, META_TOKEN_TYPE_ELIF) || Meta_Check_Token(BodyIter.Token, META_TOKEN_TYPE_ELSE)) {
+		Report_Error(Tokenizer->FilePath, BodyIter.Token->LineNumber, "META_ELIF and META_ELSE must follow a branch, and META_ELIF cannot follow META_ELSE");
 		return NULL;
 	}
-	IfState->PassedPredicate = PredicateFunc(Parser, Entry, Parameters, LineNumber);
-	return EndParamsToken->Next;
+
+	IfState->CurrentBranch = IfState->FirstBranch;
+	return FirstBodyOpen;
 }
 
 function void Meta_If_State_Stack_Push(meta_if_state_stack* Stack) {
 	Stack->Index++;
 	Assert(Stack->Index < Array_Count(Stack->States));
 	Stack->CurrentState = Stack->States + Stack->Index;
+	Memory_Clear(Stack->CurrentState, sizeof(meta_if_state));
 }
 
 function void Meta_If_State_Stack_Pop(meta_if_state_stack* Stack) {
 	Assert(Stack->Index != (size_t)-1);
-	Stack->States[Stack->Index].EndToken = NULL;
+	Memory_Clear(&Stack->States[Stack->Index], sizeof(meta_if_state));
 	Stack->Index--;
 	Stack->CurrentState = (Stack->Index == (size_t)-1) ? NULL : Stack->States + Stack->Index;
+}
+
+function b32 Meta_If_Should_Enter(meta_if_state* State) {
+	return State->CurrentBranch && State->CurrentBranch->Passed && !State->AnyPassed;
+}
+
+function void Meta_If_Finish_Branch(meta_if_state_stack* Stack) {
+	meta_if_state* State = Stack->CurrentState;
+	State->CurrentBranch = State->CurrentBranch->Next;
+	if (!State->CurrentBranch) {
+		Meta_If_State_Stack_Pop(Stack);
+	}
+}
+
+function b32 Meta_Skip_Elif_Header(meta_tokenizer* Tokenizer, meta_token_iter* Iter) {
+	Meta_Token_Iter_Move_Next(Iter);
+	if (!Meta_Check_Token(Iter->Token, '(')) {
+		size_t LineNumber = Iter->PrevToken ? Iter->PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Expected '(' after META_ELIF");
+		return false;
+	}
+
+	size_t Depth = 0;
+	while (Iter->Token) {
+		if (Iter->Token->Type == '(') {
+			Depth++;
+		} else if (Iter->Token->Type == ')') {
+			if (Depth == 0) {
+				Report_Error(Tokenizer->FilePath, Iter->Token->LineNumber, "Unexpected ')' in META_ELIF");
+				return false;
+			}
+			Depth--;
+			if (Depth == 0) break;
+		}
+		Meta_Token_Iter_Move_Next(Iter);
+	}
+
+	if (!Meta_Check_Token(Iter->Token, ')')) {
+		size_t LineNumber = Iter->PrevToken ? Iter->PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Unexpected end of META_ELIF");
+		return false;
+	}
+
+	Meta_Token_Iter_Move_Next(Iter);
+	if (!Meta_Check_Token(Iter->Token, '{')) {
+		size_t LineNumber = Iter->PrevToken ? Iter->PrevToken->LineNumber : 0;
+		Report_Error(Tokenizer->FilePath, LineNumber, "Expected '{' after META_ELIF");
+		return false;
+	}
+	return true;
 }
 
 function void Meta_For_Loop_Stack_Push(meta_for_loop_context_stack* Stack) {
@@ -2415,33 +3266,51 @@ function b32 Meta_Replace_For_Tokens(meta_parser* Parser, meta_token_iter* Token
 				Meta_If_State_Stack_Push(IfStateStack);
                 
 				arena* Scratch = Scratch_Get();
-				meta_token* Token = Meta_Parse_If(Parser, TokenIter->Token, ForLoopStack, ForLoopStack->CurrentContext->CurrentEntry, IfStateStack->CurrentState, Scratch);
+				meta_token* BodyOpen = Meta_Parse_If(Parser, TokenIter->Token, ForLoopStack, IfStateStack->CurrentState, Scratch);
 				Scratch_Release();
                 
-				if (!Token) return false;
+				if (!BodyOpen) return false;
                 
-				Meta_Token_Iter_Skip_To(TokenIter, Token);
-                
-				//Skip passed the if statement tokens if the routine failed
-				//and begin the else statement (if it has one)
-				if (!IfStateStack->CurrentState->PassedPredicate) {
-					Meta_Token_Iter_Skip_To(TokenIter, IfStateStack->CurrentState->ElseToken);
-                    
-					//If there is no else statement pop the stack
-					if (IfStateStack->CurrentState->ElseToken == IfStateStack->CurrentState->EndToken) {
-						Meta_If_State_Stack_Pop(IfStateStack);
-					}
+				Meta_Token_Iter_Skip_To(TokenIter, BodyOpen);
+
+				meta_if_state* State = IfStateStack->CurrentState;
+				if (Meta_If_Should_Enter(State)) {
+					State->AnyPassed = true;
+				} else {
+					Meta_Token_Iter_Skip_To(TokenIter, State->CurrentBranch->BodyEnd);
+					Meta_If_Finish_Branch(IfStateStack);
+				}
+			} break;
+
+			case META_TOKEN_TYPE_ELIF: {
+				meta_if_state* State = IfStateStack->CurrentState;
+				if (!State || !State->CurrentBranch) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter->Token->LineNumber, "META_ELIF without a matching META_IF");
+					return false;
+				}
+
+				if (Meta_If_Should_Enter(State)) {
+					State->AnyPassed = true;
+					if (!Meta_Skip_Elif_Header(Parser->Tokenizer, TokenIter)) return false;
+				} else {
+					Meta_Token_Iter_Skip_To(TokenIter, State->CurrentBranch->BodyEnd);
+					Meta_If_Finish_Branch(IfStateStack);
 				}
 			} break;
             
 			case META_TOKEN_TYPE_ELSE: {
-				//Skip passed the else statement tokens if the routine passed
-				//and begin the else and pop the stack
-				if (IfStateStack->CurrentState->PassedPredicate) {
-					Meta_Token_Iter_Skip_To(TokenIter, IfStateStack->CurrentState->EndToken);
-					Meta_If_State_Stack_Pop(IfStateStack);
-				} else {
+				meta_if_state* State = IfStateStack->CurrentState;
+				if (!State || !State->CurrentBranch) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter->Token->LineNumber, "META_ELSE without a matching META_IF");
+					return false;
+				}
+
+				if (Meta_If_Should_Enter(State)) {
+					State->AnyPassed = true;
 					Meta_Token_Iter_Move_Next(TokenIter);
+				} else {
+					Meta_Token_Iter_Skip_To(TokenIter, State->CurrentBranch->BodyEnd);
+					Meta_If_Finish_Branch(IfStateStack);
 				}
 			} break;
             
@@ -2462,15 +3331,14 @@ function b32 Meta_Replace_For_Tokens(meta_parser* Parser, meta_token_iter* Token
 			default: {
 				//Replace the token if we know we this isn't an if statement
 				//terminating character
-				b32 IsEndOfBranch = IfStateStack->CurrentState && ((TokenIter->Token == IfStateStack->CurrentState->ElseToken) || (TokenIter->Token == IfStateStack->CurrentState->EndToken));
+				meta_if_state* State = IfStateStack->CurrentState;
+				b32 IsEndOfBranch = State && State->CurrentBranch && TokenIter->Token == State->CurrentBranch->BodyEnd;
 				if (IsEndOfBranch) {
-					if (TokenIter->Token == IfStateStack->CurrentState->EndToken) {
-						Meta_If_State_Stack_Pop(IfStateStack);
-					}
+					Meta_If_Finish_Branch(IfStateStack);
 				} else {
 					meta_macro* Macro = NULL;
 					if (TokenIter->Token->Type == META_TOKEN_TYPE_IDENTIFIER) {
-						if (!Hashmap_Find(&Parser->MacroMap, &TokenIter->Token->Identifier, &Macro)) {
+						if (!Meta_Parser_Find_Macro(Parser, TokenIter->Token->Identifier, &Macro)) {
 							Macro = NULL;
 						}
 					}
@@ -2513,6 +3381,11 @@ function meta_token* Meta_Parse_And_Expand_For(meta_parser* Parser, meta_token* 
 	Meta_Token_Iter_Move_Next(&TokenIter);
     
 	//Get the type we are looping on (struct, global, enum, functions, etc..)
+	if (!TokenIter.Token || TokenIter.Token->Type != META_TOKEN_TYPE_IDENTIFIER) {
+		size_t Line = TokenIter.Token ? TokenIter.Token->LineNumber : (TokenIter.PrevToken ? TokenIter.PrevToken->LineNumber : 0);
+		Report_Error(Tokenizer->FilePath, Line, "Expected a struct, enum, global, or routine name in META_FOR");
+		return NULL;
+	}
 	string TypeIdentifier = TokenIter.Token->Identifier;
     
 	Meta_For_Loop_Stack_Push(ForLoopStack);
@@ -2538,7 +3411,7 @@ function meta_token* Meta_Parse_And_Expand_For(meta_parser* Parser, meta_token* 
 		ForLoopStack->CurrentContext->TypeStr = String_Lit("enum");
 		Meta_Token_Iter_Move_Next(&TokenIter);
 	} else {
-		Report_Error(Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected identifier '%.*s'", TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
+		Report_Error(Tokenizer->FilePath, TokenIter.Token->LineNumber, "Could not find '%.*s' for META_FOR", (int)TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
 		return NULL;
 	}
     
@@ -2549,7 +3422,8 @@ function meta_token* Meta_Parse_And_Expand_For(meta_parser* Parser, meta_token* 
     
 	//CodeTokens contains the body of the for loop to generate on every loop
 	meta_token_list CodeTokens = { 0 };
-	Token = Meta_Parse_Code_Tokens(Parser, EndParamsToken->Next, &CodeTokens);
+	meta_token* BodyToken = EndParamsToken->Next ? EndParamsToken->Next : EndParamsToken;
+	Token = Meta_Parse_Code_Tokens(Parser, BodyToken, &CodeTokens, String_Lit("META_FOR"));
 	if (!Token) return NULL;
     
 	meta_if_state_stack IfStateStack = { .Index = (size_t)-1 };
@@ -2619,14 +3493,8 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
     
 	meta_token* FunctionNameToken = TokenIter.Token;
 	string FunctionName = FunctionNameToken->Identifier;
-    
-	meta_function_type* Function;
-	if (Hashmap_Find(&Parser->FunctionMap, &FunctionName, &Function)) {
-		Report_Error(Parser->Tokenizer->FilePath, FunctionNameToken->LineNumber, "Duplicate function names '%.*s'", FunctionName.Size, FunctionName.Ptr);
-		return NULL;
-	}
-    
-	Function = Arena_Push_Struct(Parser->Arena, meta_function_type);
+
+	meta_function_type* Function = Arena_Push_Struct(Parser->Arena, meta_function_type);
 	Function->Name = String_Copy((allocator*)Parser->Arena, FunctionName);
 	Function->IsExport = Token->Type == META_TOKEN_TYPE_EXPORT_FUNCTION;
 	Function->IsInline = Token->Type == META_TOKEN_TYPE_INLINE_FUNCTION;
@@ -2646,8 +3514,9 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
         meta_token* FirstTokenForParam = NULL;
         
         while(TokenIter.Token && TokenIter.Token->Type != ')' && TokenIter.Token->Type != ',') {
-            //Make sure all these tokens are identifiers
-            if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER)) {
+            // '&' and '&&' are their own tokens. They belong to the type, as in 'const entry& Name'.
+            b32 IsReference = TokenIter.Token->Type == '&' || TokenIter.Token->Type == META_TOKEN_TYPE_LOG_AND;
+            if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER) && !IsReference) {
                 Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected identifier after '%.*s'", TokenIter.PrevToken->Identifier.Size, TokenIter.PrevToken->Identifier.Ptr);
                 return NULL;
             }
@@ -2664,17 +3533,25 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
         
         meta_parameter* Parameter = Arena_Push_Struct(Parser->Arena, meta_parameter);
         meta_token* LastTokenForParam = TokenIter.PrevToken;
+        if (!Meta_Check_Token(LastTokenForParam, META_TOKEN_TYPE_IDENTIFIER)) {
+            Report_Error(Parser->Tokenizer->FilePath, LastTokenForParam->LineNumber, "Invalid function parameter declaration");
+            return NULL;
+        }
         Parameter->Name = String_Copy((allocator*)Parser->Arena, LastTokenForParam->Identifier);
         
         arena* Scratch = Scratch_Get();
         sstream_writer TypeWriter = SStream_Writer_Begin((allocator*)Scratch);
         
-        LastTokenForParam = LastTokenForParam->Prev;
+        meta_token* TypeToken = FirstTokenForParam;
         for(size_t i = 0; i < (ParamTokenCount-1); i++) {
-            SStream_Writer_Add_Front(&TypeWriter, LastTokenForParam->Identifier);
-            LastTokenForParam = LastTokenForParam->Prev;
+            b32 IsReference = TypeToken->Type == '&' || TypeToken->Type == META_TOKEN_TYPE_LOG_AND;
+            if (i > 0 && !IsReference) {
+                SStream_Writer_Add(&TypeWriter, String_Lit(" "));
+            }
+            SStream_Writer_Add(&TypeWriter, TypeToken->Identifier);
+            TypeToken = TypeToken->Next;
         }
-        Parameter->Type = SStream_Writer_Join(&TypeWriter, (allocator*)Parser->Arena, String_Lit(" "));
+        Parameter->Type = SStream_Writer_Join(&TypeWriter, (allocator*)Parser->Arena, String_Empty());
         Scratch_Release();
         
 		SLL_Push_Back(Function->FirstParameter, Function->LastParameter, Parameter);
@@ -2693,6 +3570,13 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
 	
 	if (!Meta_Check_Token(TokenIter.Token, ')')) {
 		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Expected ')' after '%.*s'", TokenIter.PrevToken->Identifier.Size, TokenIter.PrevToken->Identifier.Ptr);
+		return NULL;
+	}
+
+	Function->Signature = Meta_Function_Signature((allocator*)Parser->Arena, Function->Name, Function->FirstParameter);
+	meta_function_type* Existing = NULL;
+	if (Hashmap_Find(&Parser->FunctionMap, &Function->Signature, &Existing) || Hashmap_Find(&Parser->ImportedFunctionMap, &Function->Signature, &Existing)) {
+		Report_Error(Parser->Tokenizer->FilePath, FunctionNameToken->LineNumber, "Duplicate function '%.*s'", Function->Signature.Size, Function->Signature.Ptr);
 		return NULL;
 	}
     
@@ -2735,7 +3619,7 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
             
 			case META_TOKEN_TYPE_IDENTIFIER: {
 				meta_macro* Macro;
-				if (Hashmap_Find(&Parser->MacroMap, &TokenIter.Token->Identifier, &Macro)) {
+				if (Meta_Parser_Find_Macro(Parser, TokenIter.Token->Identifier, &Macro)) {
 					Token = Meta_Parse_And_Replace_Macro(Parser, TokenIter.Token, Macro);
 					if (!Token) return NULL;
 					TokenIter = Meta_Begin_Simple_Token_Iter(Token);
@@ -2789,7 +3673,9 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
 	}
     
 	if (!TokenIter.Token || TokenIter.Token->Type != '}' || BracketStackIndex) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexepected end of function");
+		meta_token* At = TokenIter.Token ? TokenIter.Token : TokenIter.PrevToken;
+		size_t Line = At ? At->LineNumber : 0;
+		Report_Error(Parser->Tokenizer->FilePath, Line, "Unexpected end of function");
 		return NULL;
 	}
     
@@ -2808,7 +3694,7 @@ function meta_token* Meta_Parse_Function(meta_parser* Parser, meta_token* Token)
 		Result = Result->Prev;
 	}
     
-	Hashmap_Add(&Parser->FunctionMap, &FunctionName, &Function);
+	Hashmap_Add(&Parser->FunctionMap, &Function->Signature, &Function);
 	return Result;
 }
 
@@ -2827,7 +3713,7 @@ function meta_token* Meta_Parse_Struct_Or_Global(meta_parser* Parser, meta_token
     
 	Meta_Token_Iter_Move_Next(&TokenIter);
 	if (!Meta_Check_Token(TokenIter.Token, META_TOKEN_TYPE_IDENTIFIER)) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "%.*s must start with a valid struct name", StructOrGlobalPascal.Size, StructOrGlobalPascal.Ptr);
+		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "%.*s must start with a valid name", (int)StructOrGlobalPascal.Size, StructOrGlobalPascal.Ptr);
 		return NULL;
 	}
     
@@ -2847,9 +3733,10 @@ function meta_token* Meta_Parse_Struct_Or_Global(meta_parser* Parser, meta_token
 	}
     
 	hashmap* StructMap = StructType == META_TOKEN_TYPE_STRUCT ? &Parser->StructMap : &Parser->GlobalMap;
+	hashmap* ImportedStructMap = StructType == META_TOKEN_TYPE_STRUCT ? &Parser->ImportedStructMap : &Parser->ImportedGlobalMap;
     
 	meta_struct_type* Struct = NULL;
-	if (Hashmap_Find(StructMap, &StructName, &Struct)) {
+	if (Hashmap_Find(StructMap, &StructName, &Struct) || Hashmap_Find(ImportedStructMap, &StructName, &Struct)) {
 		Report_Error(Parser->Tokenizer->FilePath, StructNameToken->LineNumber, "Duplicate %.*s names '%.*s'", StructOrGlobal.Size, StructOrGlobal.Ptr, StructName.Size, StructName.Ptr);
 		return NULL;
 	}
@@ -2875,12 +3762,12 @@ function meta_token* Meta_Parse_Struct_Or_Global(meta_parser* Parser, meta_token
 				//definition
                 
 				meta_macro* Macro;
-				if (Hashmap_Find(&Parser->MacroMap, &TokenIter.Token->Identifier, &Macro)) {
+				if (Meta_Parser_Find_Macro(Parser, TokenIter.Token->Identifier, &Macro)) {
 					Token = Meta_Parse_And_Replace_Macro(Parser, TokenIter.Token, Macro);
 					if (!Token) return NULL;
 					TokenIter = Meta_Begin_Simple_Token_Iter(Token);
 				} else {
-					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected identifier '%.*s'", TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Unexpected identifier '%.*s' in %.*s. Expected META_VARIABLE, META_FOR, or a macro", (int)TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr, (int)StructOrGlobal.Size, StructOrGlobal.Ptr);
 					return NULL;
 				}
 			} break;
@@ -2952,13 +3839,16 @@ function meta_token* Meta_Parse_Struct_Or_Global(meta_parser* Parser, meta_token
 	}
     
 	if (!Meta_Check_Token(TokenIter.Token, '}') || BracketStackIndex) {
-		Report_Error(Parser->Tokenizer->FilePath, TokenIter.PrevToken->LineNumber, "Unexpected end of struct");
+		size_t Line = TokenIter.PrevToken ? TokenIter.PrevToken->LineNumber : 0;
+		Report_Error(Parser->Tokenizer->FilePath, Line, "Unexpected end of %.*s", (int)StructOrGlobal.Size, StructOrGlobal.Ptr);
 		return NULL;
 	}
     
 	Hashmap_Add(StructMap, &Struct->Name, &Struct);
 	return TokenIter.Token;
 }
+
+function meta_token* Meta_Parse_Include(meta_parser* Parser, meta_token* Token, string* OutPath);
 
 function b32 Meta_Parser_Evaluate(meta_parser* Parser) {
 	meta_token_list* Tokens = &Parser->Tokenizer->Tokens;
@@ -2987,17 +3877,59 @@ function b32 Meta_Parser_Evaluate(meta_parser* Parser) {
 			case META_TOKEN_TYPE_INLINE_FUNCTION: {
 				Token = Meta_Parse_Function(Parser, Token);
 			} break;
+
+			case META_TOKEN_TYPE_INCLUDE: {
+				Token = Meta_Parse_Include(Parser, Token, NULL);
+			} break;
             
 			case META_TOKEN_TYPE_IDENTIFIER: {
 				meta_macro* Macro;
-				if (Hashmap_Find(&Parser->MacroMap, &Token->Identifier, &Macro)) {
+				if (Meta_Parser_Find_Macro(Parser, Token->Identifier, &Macro)) {
 					Token = Meta_Parse_And_Replace_Macro(Parser, Token, Macro);
 				} else {
-					Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "Unexpected identifier '%.*s'", Token->Identifier.Size, Token->Identifier.Ptr);
+					Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "Unexpected identifier '%.*s'. Expected a declaration or macro call", (int)Token->Identifier.Size, Token->Identifier.Ptr);
 					return false;
 				}
 			} break;
-            
+
+			case META_TOKEN_TYPE_FOR: {
+				meta_for_loop_context_stack ForLoopStack = { 0 };
+				meta_token_list NewTokens = { 0 };
+				meta_token_list ForEachTokens = { .First = Token };
+
+				ForEachTokens.Last = Meta_Parse_And_Expand_For(Parser, Token, &ForLoopStack, &NewTokens);
+				if (!ForEachTokens.Last) return false;
+
+				if (NewTokens.Count) {
+					Meta_Tokens_Replace(&ForEachTokens, &NewTokens);
+					Meta_Tokens_Free(Parser->Tokenizer, &ForEachTokens);
+					if (!NewTokens.First->Prev) {
+						Parser->Tokenizer->Tokens.First = NewTokens.First;
+					}
+					Token = NewTokens.First->Prev;
+					if (!Token) {
+						Token = NewTokens.First;
+						continue;
+					}
+				} else {
+					meta_token* PrevToken = ForEachTokens.First->Prev;
+					meta_token* NextToken = ForEachTokens.Last->Next;
+					if (PrevToken) PrevToken->Next = NextToken;
+					if (NextToken) NextToken->Prev = PrevToken;
+					if (!PrevToken) {
+						Parser->Tokenizer->Tokens.First = NextToken;
+					}
+					if (PrevToken) {
+						Token = PrevToken;
+					} else if (NextToken) {
+						Token = NextToken;
+						continue;
+					} else {
+						return true;
+					}
+				}
+			} break;
+
 			default: {
 				Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "Unexpected token '%.*s'", Token->Identifier.Size, Token->Identifier.Ptr);
 				return false;
@@ -3014,46 +3946,339 @@ function b32 Meta_Parser_Evaluate(meta_parser* Parser) {
 	return true;
 }
 
-function b32 Meta_Parser_Parse(meta_parser* Parser, string FilePath, string Content, arena* ParserArena, meta_parser_process_info* ProcessInfo) {
-	b32 Result = false;
-	
-	meta_tokenizer Tokenizer = { 0 };
-	Tokenizer.FilePath = FilePath;
-	
-	if (Meta_Parser_Generate_Tokens(&Tokenizer, ParserArena, Content)) {
-		meta_token_list* Tokens = &Tokenizer.Tokens;
-		if (Tokens->First) {
-			Parser->Arena = ParserArena;
-			Parser->Tokenizer = &Tokenizer;
-			Parser->MacroMap      = Hashmap_Init((allocator*)ParserArena, sizeof(meta_macro*), sizeof(string), Hash_String, Compare_String);
-			Parser->StructMap     = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->GlobalMap     = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->StructInfoMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->UnionInfoMap  = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->EnumMap 	  = Hashmap_Init((allocator*)ParserArena, sizeof(meta_enum_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->EnumInfoMap   = Hashmap_Init((allocator*)ParserArena, sizeof(meta_enum_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->FunctionMap   = Hashmap_Init((allocator*)ParserArena, sizeof(meta_function_type*), sizeof(string), Hash_String, Compare_String);
-			Parser->MacroParamMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_token_list), sizeof(string), Hash_String, Compare_String);
-			
-			//Add the global structs
-            
-			if (ProcessInfo) {
-				for (size_t i = 0; i < ProcessInfo->StructCount; i++) {
-					Hashmap_Add(&Parser->StructInfoMap, &ProcessInfo->Structs[i]->Name, &ProcessInfo->Structs[i]);
-				}
-                
-				for (size_t i = 0; i < ProcessInfo->UnionCount; i++) {
-					Hashmap_Add(&Parser->UnionInfoMap, &ProcessInfo->Unions[i]->Name, &ProcessInfo->Unions[i]);
-				}
-                
-				for (size_t i = 0; i < ProcessInfo->EnumCount; i++) {
-					Hashmap_Add(&Parser->EnumInfoMap, &ProcessInfo->Enums[i]->Name, &ProcessInfo->Enums[i]);
-				}
-			}
-			Result = Meta_Parser_Evaluate(Parser);
+function b32 Meta_Parser_Init_Maps(meta_parser* Parser, arena* ParserArena, meta_parser_process_info* ProcessInfo) {
+	Parser->Arena = ParserArena;
+	Parser->MacroMap      = Hashmap_Init((allocator*)ParserArena, sizeof(meta_macro*), sizeof(string), Hash_String, Compare_String);
+	Parser->StructMap     = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->GlobalMap     = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->StructInfoMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->UnionInfoMap  = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->EnumMap 	  = Hashmap_Init((allocator*)ParserArena, sizeof(meta_enum_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->EnumInfoMap   = Hashmap_Init((allocator*)ParserArena, sizeof(meta_enum_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->FunctionMap   = Hashmap_Init((allocator*)ParserArena, sizeof(meta_function_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->FunctionInfoMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_function_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->MacroParamMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_token_list), sizeof(string), Hash_String, Compare_String);
+	Parser->ImportedStructMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->ImportedGlobalMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->ImportedEnumMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_enum_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->ImportedFunctionMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_function_type*), sizeof(string), Hash_String, Compare_String);
+	Parser->ImportedMacroMap = Hashmap_Init((allocator*)ParserArena, sizeof(meta_macro*), sizeof(string), Hash_String, Compare_String);
+
+	if (ProcessInfo) {
+		for (size_t i = 0; i < ProcessInfo->StructCount; i++) {
+			Hashmap_Add(&Parser->StructInfoMap, &ProcessInfo->Structs[i]->Name, &ProcessInfo->Structs[i]);
 		}
-        
+
+		for (size_t i = 0; i < ProcessInfo->UnionCount; i++) {
+			Hashmap_Add(&Parser->UnionInfoMap, &ProcessInfo->Unions[i]->Name, &ProcessInfo->Unions[i]);
+		}
+
+		for (size_t i = 0; i < ProcessInfo->EnumCount; i++) {
+			Hashmap_Add(&Parser->EnumInfoMap, &ProcessInfo->Enums[i]->Name, &ProcessInfo->Enums[i]);
+		}
+
+		for (size_t i = 0; i < ProcessInfo->FunctionCount; i++) {
+			meta_function_type* Function = ProcessInfo->Functions[i];
+			if (String_Is_Empty(Function->Signature)) {
+				Function->Signature = Meta_Function_Signature((allocator*)ParserArena, Function->Name, Function->FirstParameter);
+			}
+			meta_function_type* Existing = NULL;
+			if (Hashmap_Find(&Parser->FunctionInfoMap, &Function->Signature, &Existing)) {
+				Report_Error(Parser->Tokenizer ? Parser->Tokenizer->FilePath : String_Empty(), 0, "Duplicate function '%.*s'", Function->Signature.Size, Function->Signature.Ptr);
+				return false;
+			}
+			Hashmap_Add(&Parser->FunctionInfoMap, &Function->Signature, &Function);
+		}
 	}
-    
-	return Result;
+
+	return true;
+}
+
+function b32 Meta_Parser_Begin(meta_parser* Parser, string FilePath, string Content, arena* ParserArena, meta_parser_process_info* ProcessInfo) {
+	meta_tokenizer* Tokenizer = Arena_Push_Struct(ParserArena, meta_tokenizer);
+	Tokenizer->FilePath = FilePath;
+
+	if (!Meta_Parser_Generate_Tokens(Tokenizer, ParserArena, Content)) {
+		return false;
+	}
+
+	Parser->Tokenizer = Tokenizer;
+	if (!Meta_Parser_Init_Maps(Parser, ParserArena, ProcessInfo)) return false;
+	return true;
+}
+
+function meta_token* Meta_Parse_Include(meta_parser* Parser, meta_token* Token, string* OutPath) {
+	Assert(Token->Type == META_TOKEN_TYPE_INCLUDE);
+
+	meta_token* Open = Token->Next;
+	if (!Meta_Check_Token(Open, '(')) {
+		Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "Expected '(' after META_INCLUDE");
+		return NULL;
+	}
+
+	meta_token* PathToken = Open->Next;
+	if (!PathToken || PathToken->Type == ')') {
+		size_t LineNumber = Open ? Open->LineNumber : Token->LineNumber;
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Expected a quoted path after META_INCLUDE");
+		return NULL;
+	}
+
+	// '/' is its own token, so a quoted path is several tokens. Join them
+	// back together before stripping the quotes.
+	arena* Scratch = Scratch_Get();
+	sstream_writer PathWriter = SStream_Writer_Begin((allocator*)Scratch);
+	meta_token* Cursor = PathToken;
+	while (Cursor && Cursor->Type != ')') {
+		SStream_Writer_Add(&PathWriter, Cursor->Identifier);
+		Cursor = Cursor->Next;
+	}
+
+	if (!Meta_Check_Token(Cursor, ')')) {
+		Report_Error(Parser->Tokenizer->FilePath, PathToken->LineNumber, "Expected ')' after META_INCLUDE path");
+		Scratch_Release();
+		return NULL;
+	}
+
+	string RawPath = SStream_Writer_Join(&PathWriter, (allocator*)Scratch, String_Empty());
+	if (RawPath.Size < 2 || RawPath.Ptr[0] != '"' || RawPath.Ptr[RawPath.Size - 1] != '"') {
+		Report_Error(Parser->Tokenizer->FilePath, PathToken->LineNumber, "META_INCLUDE path must be a quoted string");
+		Scratch_Release();
+		return NULL;
+	}
+
+	string Path = String_Substr(RawPath, 1, RawPath.Size - 1);
+	if (String_Is_Empty(Path)) {
+		Report_Error(Parser->Tokenizer->FilePath, PathToken->LineNumber, "META_INCLUDE path is empty");
+		Scratch_Release();
+		return NULL;
+	}
+
+	if (OutPath) *OutPath = String_Copy((allocator*)Parser->Arena, Path);
+	Scratch_Release();
+	return Cursor;
+}
+
+Dynamic_Array_Define(meta_include_path, meta_include_path);
+Dynamic_Array_Implement(meta_include_path, meta_include_path, Meta_Include_Path);
+
+function b32 Meta_Parser_Collect_Includes(meta_parser* Parser, arena* Arena, meta_include_path_array* OutIncludes) {
+	Memory_Clear(OutIncludes, sizeof(meta_include_path_array));
+	dynamic_meta_include_path_array Includes = Dynamic_Meta_Include_Path_Array_Init((allocator*)Arena);
+
+	size_t Depth = 0;
+	for (meta_token* Token = Parser->Tokenizer->Tokens.First; Token; Token = Token->Next) {
+		if (Token->Type == '{') {
+			Depth++;
+			continue;
+		}
+		if (Token->Type == '}') {
+			if (Depth == 0) {
+				Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "Unexpected '}'");
+				return false;
+			}
+			Depth--;
+			continue;
+		}
+		if (Token->Type != META_TOKEN_TYPE_INCLUDE) continue;
+
+		if (Depth != 0) {
+			Report_Error(Parser->Tokenizer->FilePath, Token->LineNumber, "META_INCLUDE must be at file scope");
+			return false;
+		}
+
+		string Path;
+		meta_token* End = Meta_Parse_Include(Parser, Token, &Path);
+		if (!End) return false;
+
+		meta_include_path Ref = {
+			.Path = String_Copy((allocator*)Arena, Path),
+			.LineNumber = Token->LineNumber
+		};
+		Dynamic_Meta_Include_Path_Array_Add(&Includes, Ref);
+		Token = End;
+	}
+
+	OutIncludes->Ptr = Includes.Ptr;
+	OutIncludes->Count = Includes.Count;
+	return true;
+}
+
+function b32 Meta_Parser_Import_Structs(meta_parser* Parser, hashmap* DstMap, hashmap* SrcMap, string SourceFile, string Kind) {
+	string DstFile = Parser->Tokenizer ? Parser->Tokenizer->FilePath : String_Empty();
+	for (size_t i = 0; i < SrcMap->ItemCount; i++) {
+		string Name;
+		meta_struct_type* Struct = NULL;
+		Hashmap_Get_Key_Value(SrcMap, i, &Name, &Struct);
+
+		meta_struct_type* Existing = NULL;
+		if (Hashmap_Find(DstMap, &Name, &Existing)) {
+			Report_Error(DstFile, 0, "Duplicate %.*s '%.*s' imported from '%.*s'", Kind.Size, Kind.Ptr, Name.Size, Name.Ptr, SourceFile.Size, SourceFile.Ptr);
+			return false;
+		}
+		Hashmap_Add(DstMap, &Struct->Name, &Struct);
+	}
+	return true;
+}
+
+function b32 Meta_Parser_Import_Macros(meta_parser* Parser, hashmap* SrcMap, string SourceFile);
+
+function b32 Meta_Parser_Import(meta_parser* Parser, meta_parser* Source) {
+	string SourceFile = Source->Tokenizer ? Source->Tokenizer->FilePath : String_Empty();
+	if (!Meta_Parser_Import_Structs(Parser, &Parser->ImportedStructMap, &Source->StructMap, SourceFile, String_Lit("struct"))) return false;
+	if (!Meta_Parser_Import_Structs(Parser, &Parser->ImportedGlobalMap, &Source->GlobalMap, SourceFile, String_Lit("global"))) return false;
+
+	string DstFile = Parser->Tokenizer ? Parser->Tokenizer->FilePath : String_Empty();
+
+	for (size_t i = 0; i < Source->EnumMap.ItemCount; i++) {
+		string Name;
+		meta_enum_type* Enum = NULL;
+		Hashmap_Get_Key_Value(&Source->EnumMap, i, &Name, &Enum);
+		meta_enum_type* Existing = NULL;
+		if (Hashmap_Find(&Parser->ImportedEnumMap, &Name, &Existing)) {
+			Report_Error(DstFile, 0, "Duplicate enum '%.*s' imported from '%.*s'", Name.Size, Name.Ptr, SourceFile.Size, SourceFile.Ptr);
+			return false;
+		}
+		Hashmap_Add(&Parser->ImportedEnumMap, &Enum->Name, &Enum);
+	}
+
+	for (size_t i = 0; i < Source->FunctionMap.ItemCount; i++) {
+		meta_function_type* Function = NULL;
+		Hashmap_Get_Value(&Source->FunctionMap, i, &Function);
+		meta_function_type* Existing = NULL;
+		if (Hashmap_Find(&Parser->ImportedFunctionMap, &Function->Signature, &Existing)) {
+			Report_Error(DstFile, 0, "Duplicate function '%.*s' imported from '%.*s'", Function->Signature.Size, Function->Signature.Ptr, SourceFile.Size, SourceFile.Ptr);
+			return false;
+		}
+		Hashmap_Add(&Parser->ImportedFunctionMap, &Function->Signature, &Function);
+	}
+
+	if (!Meta_Parser_Import_Macros(Parser, &Source->MacroMap, SourceFile)) return false;
+	if (!Meta_Parser_Import_Macros(Parser, &Source->ImportedMacroMap, SourceFile)) return false;
+
+	return true;
+}
+
+function b32 Meta_Parser_Import_Macros(meta_parser* Parser, hashmap* SrcMap, string SourceFile) {
+	string DstFile = Parser->Tokenizer ? Parser->Tokenizer->FilePath : String_Empty();
+	for (size_t i = 0; i < SrcMap->ItemCount; i++) {
+		string Name;
+		meta_macro* Macro = NULL;
+		Hashmap_Get_Key_Value(SrcMap, i, &Name, &Macro);
+
+		meta_macro* Existing = NULL;
+		if (Hashmap_Find(&Parser->ImportedMacroMap, &Name, &Existing) || Hashmap_Find(&Parser->MacroMap, &Name, &Existing)) {
+			if (Existing == Macro) continue;
+			Report_Error(DstFile, 0, "Duplicate macro '%.*s' imported from '%.*s'", Name.Size, Name.Ptr, SourceFile.Size, SourceFile.Ptr);
+			return false;
+		}
+		Hashmap_Add(&Parser->ImportedMacroMap, &Macro->Name, &Macro);
+	}
+	return true;
+}
+
+function b32 Meta_Path_Is_Absolute(string Path) {
+	if (String_Is_Empty(Path)) return false;
+	if (Path.Ptr[0] == '/' || Path.Ptr[0] == '\\') return true;
+	if (Path.Size >= 2 && Path.Ptr[1] == ':') return true;
+	return false;
+}
+
+function b32 Meta_Resolve_Include_Path(arena* Arena, string IncludingFile, size_t LineNumber, string IncludePath, string* IncludeDirs, size_t IncludeDirCount, string* OutPath) {
+	arena* Scratch = Scratch_Get();
+	sstream_writer Tried = SStream_Writer_Begin((allocator*)Scratch);
+	SStream_Writer_Add_Format(&Tried, "Could not find meta include '%.*s'. Tried", IncludePath.Size, IncludePath.Ptr);
+
+	if (Meta_Path_Is_Absolute(IncludePath)) {
+		SStream_Writer_Add_Format(&Tried, "'%.*s'", IncludePath.Size, IncludePath.Ptr);
+		if (OS_Is_File_Path(IncludePath)) {
+			*OutPath = OS_Sanitize_Path((allocator*)Arena, IncludePath);
+			Scratch_Release();
+			return true;
+		}
+		string Message = SStream_Writer_Join(&Tried, (allocator*)Scratch, String_Lit(" "));
+		Report_Error(IncludingFile, LineNumber, "%.*s", (int)Message.Size, Message.Ptr);
+		Scratch_Release();
+		return false;
+	}
+
+	string Directory = String_Get_Directory_Path(IncludingFile);
+	string Relative = String_Directory_Concat((allocator*)Scratch, Directory, IncludePath);
+	SStream_Writer_Add_Format(&Tried, "'%.*s'", Relative.Size, Relative.Ptr);
+	if (OS_Is_File_Path(Relative)) {
+		*OutPath = OS_Sanitize_Path((allocator*)Arena, Relative);
+		Scratch_Release();
+		return true;
+	}
+
+	for (size_t DirIndex = 0; DirIndex < IncludeDirCount; DirIndex++) {
+		string Candidate = String_Directory_Concat((allocator*)Scratch, IncludeDirs[DirIndex], IncludePath);
+		SStream_Writer_Add_Format(&Tried, "'%.*s'", Candidate.Size, Candidate.Ptr);
+		if (OS_Is_File_Path(Candidate)) {
+			*OutPath = OS_Sanitize_Path((allocator*)Arena, Candidate);
+			Scratch_Release();
+			return true;
+		}
+	}
+
+	string Message = SStream_Writer_Join(&Tried, (allocator*)Scratch, String_Lit(" "));
+	Report_Error(IncludingFile, LineNumber, "%.*s", (int)Message.Size, Message.Ptr);
+	Scratch_Release();
+	return false;
+}
+
+function b32 Meta_Order_Visit(meta_file_dependency* Files, size_t FileCount, hashmap* IndexByPath, u32* Color, u32* OutOrder, size_t* OrderCount, u32 Index) {
+	if (Index >= FileCount) {
+		Report_Error(String_Empty(), 0, "Meta include order index is out of range");
+		return false;
+	}
+	if (Color[Index] == 1) {
+		Report_Error(Files[Index].Path, 0, "Cycle in meta includes involving '%.*s'", Files[Index].Path.Size, Files[Index].Path.Ptr);
+		return false;
+	}
+	if (Color[Index] == 2) return true;
+
+	Color[Index] = 1;
+	meta_file_dependency* File = &Files[Index];
+	for (size_t DepIndex = 0; DepIndex < File->DependencyCount; DepIndex++) {
+		u32 Dependency;
+		if (!Hashmap_Find(IndexByPath, &File->Dependencies[DepIndex], &Dependency)) {
+			Report_Error(File->Path, 0, "Meta include '%.*s' was not found in the file list", File->Dependencies[DepIndex].Size, File->Dependencies[DepIndex].Ptr);
+			return false;
+		}
+		if (!Meta_Order_Visit(Files, FileCount, IndexByPath, Color, OutOrder, OrderCount, Dependency)) return false;
+	}
+
+	Color[Index] = 2;
+	OutOrder[(*OrderCount)++] = Index;
+	return true;
+}
+
+function b32 Meta_Order_File_Dependencies(arena* Arena, meta_file_dependency* Files, size_t FileCount, u32* OutOrder) {
+	hashmap IndexByPath = Hashmap_Init((allocator*)Arena, sizeof(u32), sizeof(string), Hash_String, Compare_String);
+	for (size_t FileIndex = 0; FileIndex < FileCount; FileIndex++) {
+		u32 Existing;
+		if (Hashmap_Find(&IndexByPath, &Files[FileIndex].Path, &Existing)) {
+			Report_Error(Files[FileIndex].Path, 0, "Duplicate meta file '%.*s'", Files[FileIndex].Path.Size, Files[FileIndex].Path.Ptr);
+			return false;
+		}
+		u32 Index = (u32)FileIndex;
+		Hashmap_Add(&IndexByPath, &Files[FileIndex].Path, &Index);
+	}
+
+	u32* Color = Arena_Push_Array(Arena, FileCount, u32);
+	size_t OrderCount = 0;
+	for (size_t FileIndex = 0; FileIndex < FileCount; FileIndex++) {
+		if (!Meta_Order_Visit(Files, FileCount, &IndexByPath, Color, OutOrder, &OrderCount, (u32)FileIndex)) return false;
+	}
+	if (OrderCount != FileCount) {
+		Report_Error(String_Empty(), 0, "Meta include order did not visit every file");
+		return false;
+	}
+	return true;
+}
+
+function b32 Meta_Parser_Parse(meta_parser* Parser, string FilePath, string Content, arena* ParserArena, meta_parser_process_info* ProcessInfo) {
+	if (!Meta_Parser_Begin(Parser, FilePath, Content, ParserArena, ProcessInfo)) return false;
+	if (!Parser->Tokenizer->Tokens.First) return false;
+	return Meta_Parser_Evaluate(Parser);
 }
