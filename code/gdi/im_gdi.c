@@ -157,6 +157,143 @@ export_function void IM_Push_Triangle3D_Color(v3 P0, v3 P1, v3 P2, v4 Color) {
 	IM_Push_Vtx(&v2, sizeof(im_vtx_v3_c));
 }
 
+function void IM_Push_Quad3D_Color(v3 A, v3 B, v3 C, v3 D, v4 Color) {
+	IM_Push_Triangle3D_Color(A, B, C, Color);
+	IM_Push_Triangle3D_Color(A, C, D, Color);
+}
+
+function v3 IM_Box_Corner(v3 Center, v3 X, v3 Y, v3 Z, f32 Sx, f32 Sy, f32 Sz) {
+	return V3_Add_V3(Center, V3_Add_V3(V3_Mul_S(X, Sx), V3_Add_V3(V3_Mul_S(Y, Sy), V3_Mul_S(Z, Sz))));
+}
+
+export_function void IM_Push_Box3D_Color(v3 Center, m3 Basis, v3 Size, v4 Color) {
+	v3 Half = V3_Mul_S(Size, 0.5f);
+	v3 X = V3_Mul_S(Basis.x, Half.x);
+	v3 Y = V3_Mul_S(Basis.y, Half.y);
+	v3 Z = V3_Mul_S(Basis.z, Half.z);
+	v3 C000 = IM_Box_Corner(Center, X, Y, Z, -1.0f, -1.0f, -1.0f);
+	v3 C100 = IM_Box_Corner(Center, X, Y, Z,  1.0f, -1.0f, -1.0f);
+	v3 C010 = IM_Box_Corner(Center, X, Y, Z, -1.0f,  1.0f, -1.0f);
+	v3 C110 = IM_Box_Corner(Center, X, Y, Z,  1.0f,  1.0f, -1.0f);
+	v3 C001 = IM_Box_Corner(Center, X, Y, Z, -1.0f, -1.0f,  1.0f);
+	v3 C101 = IM_Box_Corner(Center, X, Y, Z,  1.0f, -1.0f,  1.0f);
+	v3 C011 = IM_Box_Corner(Center, X, Y, Z, -1.0f,  1.0f,  1.0f);
+	v3 C111 = IM_Box_Corner(Center, X, Y, Z,  1.0f,  1.0f,  1.0f);
+	IM_Push_Quad3D_Color(C000, C100, C110, C010, Color);
+	IM_Push_Quad3D_Color(C001, C011, C111, C101, Color);
+	IM_Push_Quad3D_Color(C000, C001, C101, C100, Color);
+	IM_Push_Quad3D_Color(C010, C110, C111, C011, Color);
+	IM_Push_Quad3D_Color(C000, C010, C011, C001, Color);
+	IM_Push_Quad3D_Color(C100, C101, C111, C110, Color);
+}
+
+export_function void IM_Push_Cylinder3D_Color(v3 Origin, v3 Direction, f32 Radius, f32 Height, v4 Color) {
+	if(Radius <= 0.0f || Height <= 0.0f || V3_Sq_Mag(Direction) < 1.0e-12f) {
+		return;
+	}
+	m3 Basis = M3_Basis(V3_Norm(Direction));
+	u32 Segments = 12;
+	v3 Bottom[12];
+	v3 Top[12];
+	v3 Axis = V3_Mul_S(Basis.z, Height);
+	for(u32 Segment = 0; Segment < Segments; Segment++) {
+		f32 Phi = TAU * (f32)Segment / (f32)Segments;
+		v3 Radial = V3_Mul_M3(V3(Cos_F32(Phi) * Radius, Sin_F32(Phi) * Radius, 0.0f), &Basis);
+		Bottom[Segment] = V3_Add_V3(Origin, Radial);
+		Top[Segment] = V3_Add_V3(Bottom[Segment], Axis);
+	}
+	v3 TopCenter = V3_Add_V3(Origin, Axis);
+	for(u32 Segment = 0; Segment < Segments; Segment++) {
+		u32 Next = (Segment + 1) % Segments;
+		IM_Push_Quad3D_Color(Bottom[Segment], Bottom[Next], Top[Next], Top[Segment], Color);
+		IM_Push_Triangle3D_Color(Origin, Bottom[Next], Bottom[Segment], Color);
+		IM_Push_Triangle3D_Color(TopCenter, Top[Segment], Top[Next], Color);
+	}
+}
+
+export_function void IM_Push_Cone3D_Color(v3 Origin, v3 Direction, f32 Radius, f32 Height, v4 Color) {
+	if(Radius <= 0.0f || Height <= 0.0f || V3_Sq_Mag(Direction) < 1.0e-12f) {
+		return;
+	}
+	m3 Basis = M3_Basis(V3_Norm(Direction));
+	u32 Segments = 12;
+	v3 Apex = V3_Add_V3(Origin, V3_Mul_S(Basis.z, Height));
+	v3 Ring[12];
+	for(u32 Segment = 0; Segment < Segments; Segment++) {
+		f32 Phi = TAU * (f32)Segment / (f32)Segments;
+		Ring[Segment] = V3_Add_V3(Origin, V3_Mul_M3(V3(Cos_F32(Phi) * Radius, Sin_F32(Phi) * Radius, 0.0f), &Basis));
+	}
+	for(u32 Segment = 0; Segment < Segments; Segment++) {
+		u32 Next = (Segment + 1) % Segments;
+		IM_Push_Triangle3D_Color(Apex, Ring[Segment], Ring[Next], Color);
+		IM_Push_Triangle3D_Color(Origin, Ring[Next], Ring[Segment], Color);
+	}
+}
+
+export_function void IM_Push_Sphere3D_Color(v3 Center, f32 Radius, v4 Color) {
+	if(Radius <= 0.0f) {
+		return;
+	}
+	u32 Stacks = 6;
+	u32 Slices = 10;
+	for(u32 Stack = 0; Stack < Stacks; Stack++) {
+		f32 T0 = PI * (f32)Stack / (f32)Stacks;
+		f32 T1 = PI * (f32)(Stack + 1) / (f32)Stacks;
+		f32 R0 = Sin_F32(T0) * Radius;
+		f32 R1 = Sin_F32(T1) * Radius;
+		f32 Z0 = Cos_F32(T0) * Radius;
+		f32 Z1 = Cos_F32(T1) * Radius;
+		for(u32 Slice = 0; Slice < Slices; Slice++) {
+			f32 P0 = TAU * (f32)Slice / (f32)Slices;
+			f32 P1 = TAU * (f32)(Slice + 1) / (f32)Slices;
+			v3 A = V3_Add_V3(Center, V3(R0 * Cos_F32(P0), R0 * Sin_F32(P0), Z0));
+			v3 B = V3_Add_V3(Center, V3(R0 * Cos_F32(P1), R0 * Sin_F32(P1), Z0));
+			v3 C = V3_Add_V3(Center, V3(R1 * Cos_F32(P1), R1 * Sin_F32(P1), Z1));
+			v3 D = V3_Add_V3(Center, V3(R1 * Cos_F32(P0), R1 * Sin_F32(P0), Z1));
+			IM_Push_Quad3D_Color(A, B, C, D, Color);
+		}
+	}
+}
+
+export_function void IM_Push_Ring3D_Color(v3 Center, v3 Axis, f32 Radius, f32 Tube, v4 Color) {
+	if(Radius <= 0.0f || Tube <= 0.0f || V3_Sq_Mag(Axis) < 1.0e-12f) {
+		return;
+	}
+	m3 Basis = M3_Basis(V3_Norm(Axis));
+	u32 Major = 40;
+	u32 Minor = 6;
+	v3 First[6];
+	v3 Prev[6];
+	for(u32 MajorIndex = 0; MajorIndex < Major; MajorIndex++) {
+		f32 MajorAngle = TAU * (f32)MajorIndex / (f32)Major;
+		v3 Radial = V3_Add_V3(V3_Mul_S(Basis.x, Cos_F32(MajorAngle)), V3_Mul_S(Basis.y, Sin_F32(MajorAngle)));
+		v3 Spine = V3_Add_V3(Center, V3_Mul_S(Radial, Radius));
+		v3 Curr[6];
+		for(u32 MinorIndex = 0; MinorIndex < Minor; MinorIndex++) {
+			f32 MinorAngle = TAU * (f32)MinorIndex / (f32)Minor;
+			v3 Offset = V3_Add_V3(V3_Mul_S(Radial, Cos_F32(MinorAngle) * Tube), V3_Mul_S(Basis.z, Sin_F32(MinorAngle) * Tube));
+			Curr[MinorIndex] = V3_Add_V3(Spine, Offset);
+		}
+		if(MajorIndex == 0) {
+			for(u32 MinorIndex = 0; MinorIndex < Minor; MinorIndex++) {
+				First[MinorIndex] = Curr[MinorIndex];
+			}
+		} else {
+			for(u32 MinorIndex = 0; MinorIndex < Minor; MinorIndex++) {
+				u32 NextMinor = (MinorIndex + 1) % Minor;
+				IM_Push_Quad3D_Color(Prev[MinorIndex], Curr[MinorIndex], Curr[NextMinor], Prev[NextMinor], Color);
+			}
+		}
+		for(u32 MinorIndex = 0; MinorIndex < Minor; MinorIndex++) {
+			Prev[MinorIndex] = Curr[MinorIndex];
+		}
+	}
+	for(u32 MinorIndex = 0; MinorIndex < Minor; MinorIndex++) {
+		u32 NextMinor = (MinorIndex + 1) % Minor;
+		IM_Push_Quad3D_Color(Prev[MinorIndex], First[MinorIndex], First[NextMinor], Prev[NextMinor], Color);
+	}
+}
+
 export_function void IM_Push_Rect3D_With_UV_And_Norm(v3 P0, v3 P1) {
     im_vtx_v3_n3_uv2 Vertices[] = {
         { .P = V3(P0.x, P0.y, P1.z), .N = G_ZAxis, .UV = V2(0.0f, 1.0f) },

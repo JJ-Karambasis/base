@@ -565,6 +565,7 @@ export_function m3 M3_Identity();
 export_function m3 M3_XYZ(v3 x, v3 y, v3 z);
 export_function m3 M3_From_Quat(quat q);
 export_function quat Quat_From_M3_No_Scale(const m3* M);
+export_function v3 Euler_From_M3(const m3* Basis);
 export_function m3 M3_Axis_Angle(v3 Axis, f32 Angle);
 export_function m3 M3_Transpose(const m3* M);
 export_function m3 M3_Inverse(const m3* M);
@@ -681,6 +682,8 @@ export_function rect2 Rect2_From_Center_Dim(v2 CenterP, v2 Dim);
 export_function rect2 Rect2_Offset(rect2 Rect, v2 Offset);
 export_function b32 Rect2_Contains_V2(rect2 Rect, v2 V);
 export_function v2 Rect2_Size(rect2 Rect);
+export_function f32 Rect2_Width(rect2 Rect);
+export_function f32 Rect2_Height(rect2 Rect);
 export_function rect2 Rect2_From_Min_Dim(v2 p0, v2 Dim);
 
 typedef struct {

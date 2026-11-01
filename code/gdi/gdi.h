@@ -371,6 +371,7 @@ typedef struct {
 typedef struct {
     gdi_blend SrcFactor;
     gdi_blend DstFactor;
+    b32 DisableColorWrite;
 } gdi_blend_state;
 Array_Define(gdi_blend_state);
 
@@ -464,6 +465,11 @@ typedef struct {
     gdi_texture_view DepthBufferView;
     gdi_clear_color ClearColors[GDI_MAX_RENDER_TARGET_COUNT];
     gdi_clear_depth ClearDepth;
+    b32 UseViewport;
+    s32 ViewportX;
+    s32 ViewportY;
+    s32 ViewportW;
+    s32 ViewportH;
 } gdi_render_pass_begin_info;
 
 #define GDI_MAX_PUSH_CONSTANT_COUNT 32
@@ -592,21 +598,28 @@ struct gdi_pass {
     gdi_pass* Next;
 };
 
-#define GDI_TEXTURE_READBACK_DEFINE(name) void name(gdi_texture Texture, v2i Dim, gdi_format Format, const void* Texels, void* UserData)
+#define GDI_TEXTURE_READBACK_DEFINE(name) void name(gdi_texture Texture, v2i Dim, gdi_format Format, const void* Texels, u64 UserData)
 typedef GDI_TEXTURE_READBACK_DEFINE(gdi_texture_readback_func);
 typedef struct {
     gdi_texture Texture;
-    void* 					   UserData;
+    u64 					   UserData;
     gdi_texture_readback_func* ReadbackFunc;
 } gdi_texture_readback;
 
-#define GDI_BUFFER_READBACK_DEFINE(name) void name(gdi_buffer Buffer, size_t Size, const void* Data, void* UserData)
+#define GDI_BUFFER_READBACK_DEFINE(name) void name(gdi_buffer Buffer, size_t Size, const void* Data, u64 UserData)
 typedef GDI_BUFFER_READBACK_DEFINE(gdi_buffer_readback_func);
 typedef struct {
     gdi_buffer Buffer;
-    void* 					  UserData;
+    u64 					  UserData;
     gdi_buffer_readback_func* ReadbackFunc;
 } gdi_buffer_readback;
+
+function inline u64 GDI_Readback_User_Data(const void* Ptr) {
+    return (u64)(uintptr_t)Ptr;
+}
+function inline void* GDI_Readback_User_Ptr(u64 UserData) {
+    return (void*)(uintptr_t)UserData;
+}
 
 Array_Define(gdi_texture_readback);
 Array_Define(gdi_buffer_readback);

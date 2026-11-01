@@ -208,6 +208,11 @@ struct vk_render_pass {
 	gdi_texture_view RenderTargetViews[GDI_MAX_RENDER_TARGET_COUNT];
 	gdi_texture_view DepthBufferView;
 	v2i 			Dim;
+	b32 UseViewport;
+	s32 ViewportX;
+	s32 ViewportY;
+	s32 ViewportW;
+	s32 ViewportH;
 	gdi_clear_color ClearColors[GDI_MAX_RENDER_TARGET_COUNT];
 	gdi_clear_depth ClearDepth;
 	VkCommandBuffer CmdBuffer;
@@ -225,14 +230,14 @@ typedef struct {
 	gdi_texture Texture;
 	vk_cpu_buffer_push CPU;
 	gdi_texture_readback_func* Func;
-	void* UserData;
+	u64 UserData;
 } vk_texture_readback;
 
 typedef struct {
 	gdi_buffer Buffer;
 	vk_cpu_buffer_push CPU;
 	gdi_buffer_readback_func* Func;
-	void* UserData;
+	u64 UserData;
 } vk_buffer_readback;
 
 Array_Define(vk_texture_readback);

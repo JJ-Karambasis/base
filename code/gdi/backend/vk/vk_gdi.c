@@ -2771,7 +2771,9 @@ function GDI_BACKEND_CREATE_SHADER_DEFINE(VK_Create_Shader) {
 					.colorWriteMask = VK_COLOR_COMPONENT_ALL
 				};
                 
-				if (BlendState) {
+				if (BlendState && BlendState->DisableColorWrite) {
+					ColorBlendAttachment.colorWriteMask = 0;
+				} else if (BlendState && (BlendState->SrcFactor || BlendState->DstFactor)) {
 					ColorBlendAttachment.blendEnable = true;
 					ColorBlendAttachment.srcColorBlendFactor = VK_Get_Blend(BlendState->SrcFactor);
 					ColorBlendAttachment.dstColorBlendFactor = VK_Get_Blend(BlendState->DstFactor);
@@ -3098,6 +3100,11 @@ function GDI_BACKEND_BEGIN_RENDER_PASS_DEFINE(VK_Begin_Render_Pass) {
 	Memory_Copy(RenderPass->ClearColors, BeginInfo->ClearColors, sizeof(BeginInfo->ClearColors));
 	RenderPass->ClearDepth = BeginInfo->ClearDepth;
 	RenderPass->Dim = RenderPassDim;
+	RenderPass->UseViewport = BeginInfo->UseViewport;
+	RenderPass->ViewportX = BeginInfo->ViewportX;
+	RenderPass->ViewportY = BeginInfo->ViewportY;
+	RenderPass->ViewportW = BeginInfo->ViewportW;
+	RenderPass->ViewportH = BeginInfo->ViewportH;
 	Memory_Copy(RenderPass->RenderTargetViews, BeginInfo->RenderTargetViews, sizeof(BeginInfo->RenderTargetViews));
 	RenderPass->DepthBufferView = BeginInfo->DepthBufferView;
     
@@ -3154,11 +3161,21 @@ function GDI_BACKEND_END_RENDER_PASS_DEFINE(VK_End_Render_Pass) {
 	vkBeginCommandBuffer(VkRenderPass->CmdBuffer, &BeginInfo);
     
 	// Negative height puts clip +Y at the top, matching D3D12 and Metal. Vulkan 1.1.
-	f32 ViewportHeight = (f32)VkRenderPass->Dim.y;
+	f32 ViewportX = 0.0f;
+	f32 ViewportY = (f32)VkRenderPass->Dim.y;
+	f32 ViewportW = (f32)VkRenderPass->Dim.x;
+	f32 ViewportH = (f32)VkRenderPass->Dim.y;
+	if(VkRenderPass->UseViewport && VkRenderPass->ViewportW > 0 && VkRenderPass->ViewportH > 0) {
+		ViewportX = (f32)VkRenderPass->ViewportX;
+		ViewportW = (f32)VkRenderPass->ViewportW;
+		ViewportH = (f32)VkRenderPass->ViewportH;
+		ViewportY = (f32)VkRenderPass->ViewportY + ViewportH;
+	}
 	VkViewport Viewport = {
-		.y = ViewportHeight,
-		.width = (f32)VkRenderPass->Dim.x,
-		.height = -ViewportHeight,
+		.x = ViewportX,
+		.y = ViewportY,
+		.width = ViewportW,
+		.height = -ViewportH,
 		.maxDepth = 1.0f
 	};
     
@@ -3254,23 +3271,27 @@ function GDI_BACKEND_END_RENDER_PASS_DEFINE(VK_End_Render_Pass) {
 			vkCmdBindIndexBuffer(VkRenderPass->CmdBuffer, CurrentIdxBuffer->Buffer, Offset, VK_Get_Idx_Type(CurrentIdxFormat));
 		}
         
-		if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MIN_X_BIT) {
-			CurrentScissor.offset.x = (s32)BStream_Reader_U32(&Reader);
-		}
-        
-		if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MIN_Y_BIT) {
-			CurrentScissor.offset.y = (s32)BStream_Reader_U32(&Reader);
-		}
-        
-		if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MAX_X_BIT) {
-			CurrentScissor.extent.width = (s32)BStream_Reader_U32(&Reader)-CurrentScissor.offset.x;
-		}
-        
-		if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MAX_Y_BIT) {
-			CurrentScissor.extent.height = (s32)BStream_Reader_U32(&Reader)-CurrentScissor.offset.y;
-		}
-        
 		if (DirtyFlag & GDI_RENDER_PASS_SCISSOR) {
+			s32 MaxX = CurrentScissor.offset.x + (s32)CurrentScissor.extent.width;
+			s32 MaxY = CurrentScissor.offset.y + (s32)CurrentScissor.extent.height;
+			if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MIN_X_BIT) {
+				CurrentScissor.offset.x = (s32)BStream_Reader_U32(&Reader);
+			}
+			if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MIN_Y_BIT) {
+				CurrentScissor.offset.y = (s32)BStream_Reader_U32(&Reader);
+			}
+			if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MAX_X_BIT) {
+				MaxX = (s32)BStream_Reader_U32(&Reader);
+			}
+			if (DirtyFlag & GDI_RENDER_PASS_SCISSOR_MAX_Y_BIT) {
+				MaxY = (s32)BStream_Reader_U32(&Reader);
+			}
+			s32 Width = MaxX - CurrentScissor.offset.x;
+			s32 Height = MaxY - CurrentScissor.offset.y;
+			if (Width < 0) Width = 0;
+			if (Height < 0) Height = 0;
+			CurrentScissor.extent.width = (u32)Width;
+			CurrentScissor.extent.height = (u32)Height;
 			vkCmdSetScissor(VkRenderPass->CmdBuffer, 0, 1, &CurrentScissor);
 		}
         

@@ -996,6 +996,17 @@ export_function quat Quat_From_M3_No_Scale(const m3* M) {
 	return Quat_Norm(Q);
 }
 
+export_function v3 Euler_From_M3(const m3* Basis) {
+	// xyz is pitch, yaw, roll. Inverse of Quat_RotZ(Roll) * Quat_RotY(Yaw) * Quat_RotX(Pitch).
+	quat Q = Quat_From_M3_No_Scale(Basis);
+	f32 SinYaw = Clamp(-1.0f, 2.0f * (Q.w * Q.y - Q.x * Q.z), 1.0f);
+	v3 Euler;
+	Euler.x = ATan2_F32(2.0f * (Q.w * Q.x + Q.y * Q.z), 1.0f - 2.0f * (Q.x * Q.x + Q.y * Q.y));
+	Euler.y = ASin_F32(SinYaw);
+	Euler.z = ATan2_F32(2.0f * (Q.w * Q.z + Q.x * Q.y), 1.0f - 2.0f * (Q.y * Q.y + Q.z * Q.z));
+	return Euler;
+}
+
 export_function m3 M3_Axis_Angle(v3 Axis, f32 Angle) {
 	quat Quat = Quat_Axis_Angle(Axis, Angle);
 	return M3_From_Quat(Quat);
@@ -1677,6 +1688,14 @@ export_function b32 Rect2_Contains_V2(rect2 Rect, v2 V) {
 
 export_function v2 Rect2_Size(rect2 Rect) {
 	return V2_Sub_V2(Rect.p1, Rect.p0);
+}
+
+export_function f32 Rect2_Width(rect2 Rect) {
+	return Rect.p1.x - Rect.p0.x;
+}
+
+export_function f32 Rect2_Height(rect2 Rect) {
+	return Rect.p1.y - Rect.p0.y;
 }
 
 export_function rect2 Rect2_From_Min_Dim(v2 p0, v2 Dim) {

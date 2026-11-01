@@ -58,6 +58,11 @@ export_function void IM_Push_Line3D(v3 P0, v3 P1);
 export_function void IM_Push_Triangle3D(v3 P0, v3 P1, v3 P2);
 export_function void IM_Push_Triangle2D_Color(v2 P0, v2 P1, v2 P2, v4 Color);
 export_function void IM_Push_Triangle3D_Color(v3 P0, v3 P1, v3 P2, v4 Color);
+export_function void IM_Push_Box3D_Color(v3 Center, m3 Basis, v3 Size, v4 Color);
+export_function void IM_Push_Cylinder3D_Color(v3 Origin, v3 Direction, f32 Radius, f32 Height, v4 Color);
+export_function void IM_Push_Cone3D_Color(v3 Origin, v3 Direction, f32 Radius, f32 Height, v4 Color);
+export_function void IM_Push_Sphere3D_Color(v3 Center, f32 Radius, v4 Color);
+export_function void IM_Push_Ring3D_Color(v3 Center, v3 Axis, f32 Radius, f32 Tube, v4 Color);
 export_function void IM_Push_Rect3D_With_UV_And_Norm(v3 P0, v3 P1);
 
 #endif

@@ -48,7 +48,7 @@ UTEST(Geometry, TestGJKIntersectsSphere) {
 		closest_points ClosestPoints = GJK_Get_Closest_Points(&S1, &S2, 1.0e-4f, FLT_MAX, &v, NULL);
 		ASSERT_TRUE(Is_Close(V3_Mag(C2) - 2.0f, Sqrt_F32(ClosestPoints.DistSq), 1.0e-4f));
 		ASSERT_TRUE(V3_Is_Close(V3_Norm(C2), ClosestPoints.P1, 1.0e-4f));
-		ASSERT_TRUE(V3_Is_Close(V3_Sub_V3(C2, V3_Norm(C2)), ClosestPoints.P2, 1.0e-4f));
+		ASSERT_TRUE(V3_Is_Close(C2 - V3_Norm(C2), ClosestPoints.P2, 1.0e-4f));
 	}
     
 	{
@@ -78,28 +78,28 @@ function b32 Collide_Box_Sphere(m4* Transform, aabb AABB, sphere Sphere) {
     
 	//Analytical solution
 	v3 P1 = AABB_Get_Closest_Point(AABB, Sphere.CenterP);
-	v3 V = V3_Sub_V3(Sphere.CenterP, P1);
+	v3 V = Sphere.CenterP - P1;
 	b32 Intersected = V3_Sq_Mag(V) <= Sq(Sphere.Radius);
     
 	Assert(Intersected == PenetrationTest.Intersected);
 	if (Intersected && PenetrationTest.Intersected) {
-		v3 P2 = V3_Sub_V3(Sphere.CenterP, V3_Mul_S(V3_Norm(V), Sphere.Radius));
+		v3 P2 = Sphere.CenterP - V3_Norm(V) * Sphere.Radius;
         
 		//Transform analytical solution
-		V = V3_Mul_M3(V, &TransformM);
-		P1 = V4_Mul_M4(V4_From_V3(P1, 1.0f), Transform).xyz;
-		P2 = V4_Mul_M4(V4_From_V3(P2, 1.0f), Transform).xyz;
+		V = V * TransformM;
+		P1 = (V4(P1, 1.0f) * *Transform).xyz;
+		P2 = (V4(P2, 1.0f) * *Transform).xyz;
         
 		// Check angle between v1 and v2
 		f32 Angle = V3_Angle_Between(PenetrationTest.V, V);
 		Assert(To_Degrees(Angle) < 0.1f);
         
 		// Check delta between contact on A
-		v3 DeltaP1 = V3_Sub_V3(P1, PenetrationTest.P1);
+		v3 DeltaP1 = P1 - PenetrationTest.P1;
 		Assert(V3_Mag(DeltaP1) < 8.0e-4f);
         
 		// Check delta between contact on B
-		v3 DeltaP2 = V3_Sub_V3(P2, PenetrationTest.P2);
+		v3 DeltaP2 = P2 - PenetrationTest.P2;
 		Assert(V3_Mag(DeltaP2) < 8.0e-4f);
 	}
     
@@ -353,7 +353,7 @@ UTEST(Geometry, ConvexHull_Test3D) {
 					f32 f_r = 2.0f * (f32)r;
 					f32 f_phi = 2.0f * PI * (f32)phi / 10.0f;
 					f32 f_theta = PI * (f32)theta / 9.0f;
-					SpherePts[I++] = V3_Mul_S(Chb_Test_Unit_Spherical(f_theta, f_phi), f_r);
+					SpherePts[I++] = Chb_Test_Unit_Spherical(f_theta, f_phi) * f_r;
 				}
 		ASSERT_EQ(Chb_Test_Convex_Hull_Build(&Scratch, SpherePts, 1000, cTol, &Mesh), CONVEX_HULL_BUILD_SUCCESS);
 		ASSERT_EQ(Convex_Hull_Mesh_Get_Num_Vertices_Used(&Mesh), 82);
@@ -382,15 +382,15 @@ UTEST(Geometry, ConvexHull_TestRandom) {
 		u32 Count = 0;
 		for (int i = 0; i < 100; ++i) {
 			f32 vs = Convex_Hull_Test_Random_Unorm_Range(&Rng, start, vertex_scale_hi);
-			v3 p1 = V3_Mul_V3(V3_Mul_S(Convex_Hull_Test_Random_Unit_Sphere(&Rng), vs), scale);
+			v3 p1 = Convex_Hull_Test_Random_Unit_Sphere(&Rng) * vs * scale;
 			Positions[Count++] = p1;
-			v3 p2 = V3_Add_V3(p1, V3_Mul_S(Convex_Hull_Test_Random_Unit_Sphere(&Rng), cTol * Convex_Hull_Test_Random_Unorm_Range(&Rng, 0.0f, 2.0f)));
+			v3 p2 = p1 + Convex_Hull_Test_Random_Unit_Sphere(&Rng) * (cTol * Convex_Hull_Test_Random_Unorm_Range(&Rng, 0.0f, 2.0f));
 			Positions[Count++] = p2;
 			f32 fraction = Convex_Hull_Test_Random_Unorm_Range(&Rng, 0.0f, 1.0f);
 			u32 pick = Count > 0 ? (Random32_XOrShift(&Rng) % Count) : 0u;
-			v3 p3 = V3_Add_V3(V3_Mul_S(p1, fraction), V3_Mul_S(Positions[pick], 1.0f - fraction));
+			v3 p3 = p1 * fraction + Positions[pick] * (1.0f - fraction);
 			Positions[Count++] = p3;
-			v3 p4 = V3_Add_V3(p3, V3_Mul_S(Convex_Hull_Test_Random_Unit_Sphere(&Rng), cTol * Convex_Hull_Test_Random_Unorm_Range(&Rng, 0.0f, 2.0f)));
+			v3 p4 = p3 + Convex_Hull_Test_Random_Unit_Sphere(&Rng) * (cTol * Convex_Hull_Test_Random_Unorm_Range(&Rng, 0.0f, 2.0f));
 			Positions[Count++] = p4;
 		}
 		ASSERT_EQ(Chb_Test_Convex_Hull_Build(&Scratch, Positions, Count, cTol, &Mesh), CONVEX_HULL_BUILD_SUCCESS);

@@ -472,26 +472,20 @@ function void Render_Draw_Common(gdi_render_pass* RenderPass) {
 		Stream += sizeof(gdi_idx_format);
 	}
     
-	if (PrevState->ScissorMinX != CurrentState->ScissorMinX) {
-		*Bitfield |= GDI_RENDER_PASS_SCISSOR_MIN_X_BIT;
+	b32 ScissorDirty = PrevState->ScissorMinX != CurrentState->ScissorMinX
+		|| PrevState->ScissorMinY != CurrentState->ScissorMinY
+		|| PrevState->ScissorMaxX != CurrentState->ScissorMaxX
+		|| PrevState->ScissorMaxY != CurrentState->ScissorMaxY;
+	if (ScissorDirty) {
+		// All four edges travel together. Updating one edge and leaving the
+		// previous width or height in place shifts the rectangle instead of resizing it.
+		*Bitfield |= GDI_RENDER_PASS_SCISSOR;
 		Memory_Copy(Stream, &CurrentState->ScissorMinX, sizeof(u32));
 		Stream += sizeof(u32);
-	}
-    
-	if (PrevState->ScissorMinY != CurrentState->ScissorMinY) {
-		*Bitfield |= GDI_RENDER_PASS_SCISSOR_MIN_Y_BIT;
 		Memory_Copy(Stream, &CurrentState->ScissorMinY, sizeof(u32));
 		Stream += sizeof(u32);
-	}
-    
-	if (PrevState->ScissorMaxX != CurrentState->ScissorMaxX) {
-		*Bitfield |= GDI_RENDER_PASS_SCISSOR_MAX_X_BIT;
 		Memory_Copy(Stream, &CurrentState->ScissorMaxX, sizeof(u32));
 		Stream += sizeof(u32);
-	}
-    
-	if (PrevState->ScissorMaxY != CurrentState->ScissorMaxY) {
-		*Bitfield |= GDI_RENDER_PASS_SCISSOR_MAX_Y_BIT;
 		Memory_Copy(Stream, &CurrentState->ScissorMaxY, sizeof(u32));
 		Stream += sizeof(u32);
 	}

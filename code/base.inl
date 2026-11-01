@@ -177,6 +177,9 @@ struct array;
 template <typename type>
 struct static_array;
 
+template<typename type, u32 Capacity>
+struct fixed_array;
+
 template <typename type>
 struct span {
 	const type* Ptr = NULL;
@@ -192,6 +195,8 @@ struct span {
     
     inline span(const array<type>& Array);
     inline span(const static_array<type>& Array);
+    template<u32 Capacity>
+    inline span(const fixed_array<type, Capacity>& Array);
 	inline const type& operator[](size_t Index) const {
 		Assert(Index < Count);
 		return Ptr[Index];
@@ -250,14 +255,54 @@ struct array {
 		return Ptr[Index];
 	}
     
-    inline const type& operator[](size_t Index) const {
+	inline const type& operator[](size_t Index) const {
 		Assert(Index < Count);
 		return Ptr[Index];
 	}
 };
 
+// Counted list stored inline. Array_Add returns false once Count reaches Capacity.
+template<typename type, u32 Capacity>
+struct fixed_array {
+	type Ptr[Capacity];
+	u32 Count = 0;
+
+	inline type& operator[](u32 Index) {
+		Assert(Index < Count);
+		return Ptr[Index];
+	}
+
+	inline const type& operator[](u32 Index) const {
+		Assert(Index < Count);
+		return Ptr[Index];
+	}
+
+	inline type* begin() { return Ptr; }
+	inline type* end() { return Ptr + Count; }
+	inline const type* begin() const { return Ptr; }
+	inline const type* end() const { return Ptr + Count; }
+};
+
+template<typename type, u32 Capacity>
+function inline b32 Array_Add(fixed_array<type, Capacity>* Array, const type& Entry) {
+	if(Array->Count >= Capacity) {
+		return false;
+	}
+	Array->Ptr[Array->Count++] = Entry;
+	return true;
+}
+
+template<typename type, u32 Capacity>
+function inline void Array_Clear(fixed_array<type, Capacity>* Array) {
+	Array->Count = 0;
+}
+
 template <typename type>
 inline span<type>::span(const array<type>& Array) : Ptr(Array.Ptr), Count(Array.Count) { }
+
+template<typename type>
+template<u32 Capacity>
+inline span<type>::span(const fixed_array<type, Capacity>& Array) : Ptr(Array.Ptr), Count(Array.Count) { }
 
 template <typename type>
 function inline b32 Span_Find(span<type> Span, const type& Value) {
@@ -289,9 +334,35 @@ function inline void Array_Alloc(static_array<type>* Array, allocator* Allocator
 
 template <typename type>
 function inline void Array_Free(allocator* Allocator, static_array<type>* Array) {
-    Allocator_Free_Memory(Allocator, Array->Ptr);
-    Array->Ptr = NULL;
+    if(Array->Ptr) {
+        Allocator_Free_Memory(Allocator, Array->Ptr);
+        Array->Ptr = NULL;
+    }
     Array->Count = 0;
+}
+
+template <typename type>
+function inline b32 Array_Equal(const type* A, size_t ACount, const type* B, size_t BCount) {
+    if(ACount != BCount) {
+        return false;
+    }
+    if(!ACount) {
+        return true;
+    }
+    return Memory_Equal(A, B, ACount * sizeof(type));
+}
+
+template <typename type>
+function inline void Array_Copy(allocator* Allocator, static_array<type>* Dst, const static_array<type>& Src) {
+    if(Dst->Count != Src.Count) {
+        Array_Free(Allocator, Dst);
+        if(Src.Count) {
+            Array_Alloc(Dst, Allocator, Src.Count);
+        }
+    }
+    if(Src.Count) {
+        Memory_Copy(Dst->Ptr, Src.Ptr, Src.Count * sizeof(type));
+    }
 }
 
 template <typename type>
@@ -309,7 +380,7 @@ function inline void Array_Init(array<type>* Array, allocator* Allocator = Defau
 	*Array = array<type>();
     Array->Type = array<type>::array_type::ALLOCATOR;
     Array->Allocator = Allocator;
-}
+} 
 
 template <typename type>
 function inline void Array_Release(array<type>* Array) {
@@ -392,8 +463,18 @@ function inline void Array_Clear(array<type>* Array) {
 template<typename type>
 function inline array<type> Array_Copy(allocator* Allocator, const array<type>& Src) {
 	array<type> Array(Allocator, Src.Count);
-    Memory_Copy(Array.Ptr, Src.Ptr, Src.Count*sizeof(type));
+    if(Src.Count) {
+        Memory_Copy(Array.Ptr, Src.Ptr, Src.Count * sizeof(type));
+    }
     return Array;
+}
+
+template<typename type>
+function inline void Array_Copy(allocator* Allocator, array<type>* Dst, const array<type>& Src) {
+    if(Dst->Ptr || Dst->Capacity) {
+        Array_Release(Dst);
+    }
+    *Dst = Array_Copy(Allocator, Src);
 }
 
 template<typename type>

@@ -251,7 +251,7 @@ struct simple_test_context {
 };
 
 function GDI_TEXTURE_READBACK_DEFINE(Simple_Texture_Readback) {
-    simple_test_context* SimpleTestContext = (simple_test_context*)UserData;
+    simple_test_context* SimpleTestContext = (simple_test_context*)GDI_Readback_User_Ptr(UserData);
     Memory_Copy(SimpleTestContext->Texels, Texels, Dim.x*Dim.y*GDI_Get_Format_Size(Format));
     SimpleTestContext->Dim = Dim;
     SimpleTestContext->Format = Format;
@@ -264,7 +264,7 @@ struct dynamic_indirect_frame_readback_ctx {
 function GDI_TEXTURE_READBACK_DEFINE(Dynamic_Indirect_Frame_Texture_Readback) {
 	(void)Texture;
 	(void)Format;
-	dynamic_indirect_frame_readback_ctx* Ctx = (dynamic_indirect_frame_readback_ctx*)UserData;
+	dynamic_indirect_frame_readback_ctx* Ctx = (dynamic_indirect_frame_readback_ctx*)GDI_Readback_User_Ptr(UserData);
 	const u32* Pixels = (const u32*)Texels;
 	f32 Eps = 1.0f / 255.0f;
 	s32 cx = Dim.x / 2;
@@ -284,7 +284,7 @@ struct constant_buffer_frame_readback_ctx {
 function GDI_TEXTURE_READBACK_DEFINE(Constant_Buffer_Frame_Texture_Readback) {
 	(void)Texture;
 	(void)Format;
-	constant_buffer_frame_readback_ctx* Ctx = (constant_buffer_frame_readback_ctx*)UserData;
+	constant_buffer_frame_readback_ctx* Ctx = (constant_buffer_frame_readback_ctx*)GDI_Readback_User_Ptr(UserData);
 	const u32* Pixels = (const u32*)Texels;
 	f32 Eps = 2.0f / 255.0f;
 	for (s32 y = 0; y < Dim.y; y++) {
@@ -399,7 +399,7 @@ UTEST(gdi, SimpleTest) {
 
         gdi_texture_readback TextureReadback = {
             .Texture = RenderTarget.Handle,
-            .UserData = &TestContext, 
+            .UserData = GDI_Readback_User_Data(&TestContext), 
             .ReadbackFunc = Simple_Texture_Readback
         };
 
@@ -606,7 +606,7 @@ UTEST(gdi, InstancedDrawTest) {
 
     gdi_texture_readback TextureReadback = {
         .Texture = RenderTarget.Handle,
-        .UserData = &TestContext,
+        .UserData = GDI_Readback_User_Data(&TestContext),
         .ReadbackFunc = Simple_Texture_Readback,
     };
 
@@ -778,7 +778,7 @@ UTEST(gdi, SimpleBindGroupTest) {
 
         gdi_texture_readback TextureReadback = {
             .Texture = RenderTarget.Handle,
-            .UserData = &TestContext, 
+            .UserData = GDI_Readback_User_Data(&TestContext), 
             .ReadbackFunc = Simple_Texture_Readback
         };
 
@@ -1051,7 +1051,7 @@ UTEST(gdi, BindlessTextureTest) {
 
         gdi_texture_readback TextureReadback = {
             .Texture = RenderTarget.Handle,
-            .UserData = &TestContext, 
+            .UserData = GDI_Readback_User_Data(&TestContext), 
             .ReadbackFunc = Simple_Texture_Readback
         };
 
@@ -1256,7 +1256,7 @@ UTEST(gdi, SimpleComputeTest) {
 
         gdi_texture_readback TextureReadback = {
             .Texture = Texture.Handle,
-            .UserData = &TestContext, 
+            .UserData = GDI_Readback_User_Data(&TestContext), 
             .ReadbackFunc = Simple_Texture_Readback
         };
 
@@ -1537,7 +1537,7 @@ UTEST(gdi, ComputeRenderTest) {
 
     gdi_texture_readback TextureReadback = {
         .Texture = ComputeTexture.Handle,
-        .UserData = &TestContext, 
+        .UserData = GDI_Readback_User_Data(&TestContext), 
         .ReadbackFunc = Simple_Texture_Readback
     };
 
@@ -1604,7 +1604,7 @@ struct simple_dynamic_buffer_test_context {
 };
 
 function GDI_TEXTURE_READBACK_DEFINE(Simple_Dynamic_Buffer_Readback) {
-	simple_dynamic_buffer_test_context* Context = (simple_dynamic_buffer_test_context *)UserData;
+	simple_dynamic_buffer_test_context* Context = (simple_dynamic_buffer_test_context*)GDI_Readback_User_Ptr(UserData);
 
 	u32* TexelsAt = (u32*)Texels;
     for(s32 y = 0; y < Dim.y; y++) {
@@ -1772,7 +1772,7 @@ UTEST(gdi, DynamicBufferTest) {
 
 		gdi_texture_readback TextureReadback = {
 			.Texture = Texture.Handle,
-			.UserData = TestContext,
+			.UserData = GDI_Readback_User_Data(TestContext),
 			.ReadbackFunc = Simple_Dynamic_Buffer_Readback
 		};
 
@@ -1956,7 +1956,7 @@ UTEST(gdi, DynamicBindGroupCopyTest) {
 
 				gdi_texture_readback TextureReadback = {
 					.Texture = Texture.Handle,
-					.UserData = TestContext,
+					.UserData = GDI_Readback_User_Data(TestContext),
 					.ReadbackFunc = Simple_Dynamic_Buffer_Readback
 				};
 
@@ -2027,7 +2027,7 @@ UTEST(gdi, DynamicBindGroupCopyTest) {
 
 				gdi_texture_readback TextureReadback = {
 					.Texture = Texture.Handle,
-					.UserData = TestContext,
+					.UserData = GDI_Readback_User_Data(TestContext),
 					.ReadbackFunc = Simple_Dynamic_Buffer_Readback
 				};
 
@@ -2366,7 +2366,7 @@ UTEST(gdi, AsyncComputeSignalWaitTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = RenderTarget.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -2526,7 +2526,7 @@ UTEST(gdi, GraphicsToAsyncComputeWaitTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = ComputeOutput.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -2693,7 +2693,7 @@ UTEST(gdi, MultipleAsyncComputeSignalTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = FinalTarget.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -2830,7 +2830,7 @@ UTEST(gdi, ChainedAsyncComputeTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = TexB.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -2908,7 +2908,7 @@ UTEST(gdi, MultipleWaitsSameSignalTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = Tex.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -3068,7 +3068,7 @@ UTEST(gdi, InterleavedAsyncAndGraphicsTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = FinalTarget.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -3268,7 +3268,7 @@ UTEST(gdi, AsyncComputePipelinedFrameTest) {
 
 		gdi_texture_readback Readback = {
 			.Texture = FinalTarget.Handle,
-			.UserData = &TestContext,
+			.UserData = GDI_Readback_User_Data(&TestContext),
 			.ReadbackFunc = Simple_Texture_Readback
 		};
 
@@ -3436,7 +3436,7 @@ UTEST(gdi, AsyncComputeBufferOwnershipTest) {
 
 	gdi_texture_readback TextureReadback = {
 		.Texture = OutputTexture.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 
@@ -3789,7 +3789,7 @@ UTEST(gdi, AsyncComputeMultiFrameStressTest) {
 
 		gdi_texture_readback TextureReadback = {
 			.Texture = FinalTarget.Handle,
-			.UserData = &TestContext,
+			.UserData = GDI_Readback_User_Data(&TestContext),
 			.ReadbackFunc = Simple_Texture_Readback
 		};
 
@@ -4199,7 +4199,7 @@ UTEST(gdi, TransferAsyncComputeGraphicsTest) {
 	};
 	gdi_texture_readback TextureReadback = {
 		.Texture = RenderTarget.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback
 	};
 	gdi_render_params RenderParams = {
@@ -4258,7 +4258,7 @@ struct indirect_buffer_readback_ctx {
 };
 
 function GDI_BUFFER_READBACK_DEFINE(Simple_Buffer_Readback) {
-	indirect_buffer_readback_ctx* Ctx = (indirect_buffer_readback_ctx*)UserData;
+	indirect_buffer_readback_ctx* Ctx = (indirect_buffer_readback_ctx*)GDI_Readback_User_Ptr(UserData);
 	Assert(Size <= Ctx->Size);
 	Memory_Copy(Ctx->Data, Data, Size);
 }
@@ -4571,11 +4571,11 @@ UTEST(gdi, IndirectDrawAndDispatchTest) {
 		.Texels = (u8*)Arena_Push(Scratch.Arena, TextureInfo.Dim.x * TextureInfo.Dim.y * GDI_Get_Format_Size(TextureInfo.Format)),
 	};
 	gdi_buffer_readback BufferReadbacks[2];
-	BufferReadbacks[0] = { .Buffer = DispatchVerifyBuffer, .UserData = &SyncDispatchVerifyReadbackContext, .ReadbackFunc = Simple_Buffer_Readback };
-	BufferReadbacks[1] = { .Buffer = DispatchVerifyBufferAsync, .UserData = &AsyncDispatchVerifyReadbackContext, .ReadbackFunc = Simple_Buffer_Readback };
+	BufferReadbacks[0] = { .Buffer = DispatchVerifyBuffer, .UserData = GDI_Readback_User_Data(&SyncDispatchVerifyReadbackContext), .ReadbackFunc = Simple_Buffer_Readback };
+	BufferReadbacks[1] = { .Buffer = DispatchVerifyBufferAsync, .UserData = GDI_Readback_User_Data(&AsyncDispatchVerifyReadbackContext), .ReadbackFunc = Simple_Buffer_Readback };
 	gdi_texture_readback TextureReadback = {
 		.Texture = RenderTarget.Handle,
-		.UserData = &TestContext,
+		.UserData = GDI_Readback_User_Data(&TestContext),
 		.ReadbackFunc = Simple_Texture_Readback,
 	};
 	gdi_render_params RenderParams = {
@@ -4822,7 +4822,7 @@ UTEST(gdi, DynamicIndirectBufferMultiFrameTest) {
 			FrameReadbackCtx->ExpectedColor = QuadColors[Quad];
 			gdi_texture_readback FrameReadback = {
 				.Texture = RenderTarget.Handle,
-				.UserData = FrameReadbackCtx,
+				.UserData = GDI_Readback_User_Data(FrameReadbackCtx),
 				.ReadbackFunc = Dynamic_Indirect_Frame_Texture_Readback,
 			};
 			gdi_render_params FrameReadbackParams = { .TextureReadbacks = { .Ptr = &FrameReadback, .Count = 1 } };
@@ -4878,7 +4878,7 @@ UTEST(gdi, DynamicIndirectBufferMultiFrameTest) {
 			FrameReadbackCtx->ExpectedColor = QuadColors[Quad];
 			gdi_texture_readback FrameReadback = {
 				.Texture = RenderTarget.Handle,
-				.UserData = FrameReadbackCtx,
+				.UserData = GDI_Readback_User_Data(FrameReadbackCtx),
 				.ReadbackFunc = Dynamic_Indirect_Frame_Texture_Readback,
 			};
 			gdi_render_params FrameReadbackParams = { .TextureReadbacks = { .Ptr = &FrameReadback, .Count = 1 } };
@@ -5000,7 +5000,7 @@ UTEST(gdi, ConstantBufferUploadReadbackTest) {
 		FrameReadbackCtx->ExpectedColor = ExpectedColor;
 		gdi_texture_readback FrameReadback = {
 			.Texture = RenderTarget.Handle,
-			.UserData = FrameReadbackCtx,
+			.UserData = GDI_Readback_User_Data(FrameReadbackCtx),
 			.ReadbackFunc = Constant_Buffer_Frame_Texture_Readback,
 		};
 		gdi_render_params FrameReadbackParams = { .TextureReadbacks = { .Ptr = &FrameReadback, .Count = 1 } };

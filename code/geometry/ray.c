@@ -64,16 +64,21 @@ export_function ray_hit Ray_Intersect_Cylinder_Segment(const ray* Ray, v3 SegA, 
 	return Result;
 }
 
-export_function ray_hit Ray_Intersect_Plane(const ray* Ray, v3 PlaneOrigin, v3 PlaneNormal) {
+export_function ray_hit Ray_Intersect_Plane_Signed(const ray* Ray, v3 PlaneOrigin, v3 PlaneNormal) {
 	ray_hit Result = { false, 0.0f };
-	v3 Origin = Ray->Origin;
-	v3 Dir = Ray->Direction;
-	f32 Denom = V3_Dot(Dir, PlaneNormal);
+	f32 Denom = V3_Dot(Ray->Direction, PlaneNormal);
 	if(Abs(Denom) < 1e-6f) return Result;
-	f32 T = V3_Dot(V3_Sub_V3(PlaneOrigin, Origin), PlaneNormal) / Denom;
-	if(T < 0.0f) return Result;
 	Result.Hit = true;
-	Result.T = T;
+	Result.T = V3_Dot(V3_Sub_V3(PlaneOrigin, Ray->Origin), PlaneNormal) / Denom;
+	return Result;
+}
+
+export_function ray_hit Ray_Intersect_Plane(const ray* Ray, v3 PlaneOrigin, v3 PlaneNormal) {
+	ray_hit Result = Ray_Intersect_Plane_Signed(Ray, PlaneOrigin, PlaneNormal);
+	if(!Result.Hit || Result.T < 0.0f) {
+		Result.Hit = false;
+		Result.T = 0.0f;
+	}
 	return Result;
 }
 
