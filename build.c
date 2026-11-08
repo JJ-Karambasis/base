@@ -197,6 +197,10 @@ int main(int ArgCount, char** Args) {
             build_compile_opts C = GdiCo;
             C.Cpp = 1;
             C.Standard = 20;
+            /* Vendored VMA trips -Wunused-private-field under clang -Werror. */
+            if (Tc.Compiler != BUILD_COMPILER_MSVC) {
+                Build_Str_List_Push_Lit(&Ctx, &C.ExtraFlags, "-Wno-unused-private-field");
+            }
             if (!Build_Compile(&Ctx, &C, VmaSrc, VmaObj)) return 1;
             Build_Str_List_Push(&Ctx, &Objs, VmaObj);
         }

@@ -26,6 +26,17 @@ Dynamic_Array_Implement(meta_unit, meta_unit, Meta_Unit);
 
 Dynamic_Array_Implement_Type(u32, U32);
 
+function SORT_CALLBACK_DEFINE(Meta_Sort_Paths) {
+	string APath = *(const string*)A;
+	string BPath = *(const string*)B;
+	size_t MinSize = Min(APath.Size, BPath.Size);
+	int Cmp = MinSize ? memcmp(APath.Ptr, BPath.Ptr, MinSize) : 0;
+	if (Cmp != 0) return Cmp;
+	if (APath.Size < BPath.Size) return -1;
+	if (APath.Size > BPath.Size) return 1;
+	return 0;
+}
+
 function void Meta_Unit_Add_Dependency(arena* Arena, meta_unit* Unit, u32 Dependency) {
 	for (size_t DepIndex = 0; DepIndex < Unit->DepCount; DepIndex++) {
 		if (Unit->Deps[DepIndex] == Dependency) return;
@@ -203,16 +214,20 @@ int main(int ArgCount, const char** Args) {
                 
 				while (!Dynamic_String_Array_Is_Empty(&FileStack)) {
 					string DirectoryOrFilePath = Dynamic_String_Array_Pop(&FileStack);
+					/* Canonicalize before exclude lookup: Get_All_Files may return
+					   trailing slashes via String_Directory_Concat, while -D entries
+					   are OS_Sanitize_Path'd (no trailing slash). */
+					string CanonicalPath = OS_Sanitize_Path((allocator*)Arena, DirectoryOrFilePath);
 					if (OS_Is_Directory_Path(DirectoryOrFilePath)) {
-						if (!Hashmap_Find_Ptr(&DirectoriesToExclude, &DirectoryOrFilePath)) {
+						if (!Hashmap_Find_Ptr(&DirectoriesToExclude, &CanonicalPath)) {
 							string_array Files = OS_Get_All_Files((allocator*)Arena, DirectoryOrFilePath, false);
 							Dynamic_String_Array_Add_Range(&FileStack, Files.Ptr, Files.Count);
 						}
 					} else if (OS_Is_File_Path(DirectoryOrFilePath)) {
-						if (!Hashmap_Find_Ptr(&FileMap, &DirectoryOrFilePath) && !Hashmap_Find_Ptr(&FilesToExclude, &DirectoryOrFilePath)) {
+						if (!Hashmap_Find_Ptr(&FileMap, &CanonicalPath) && !Hashmap_Find_Ptr(&FilesToExclude, &CanonicalPath)) {
 							b8 Value = true;
-							Hashmap_Add(&FileMap, &DirectoryOrFilePath, &Value);
-						}						
+							Hashmap_Add(&FileMap, &CanonicalPath, &Value);
+						}
 					}
 				}
                 
@@ -261,6 +276,12 @@ int main(int ArgCount, const char** Args) {
 			}
 		}
 	}
+
+	/* OS_Get_All_Files / readdir order differs by platform. Struct discovery
+	   order feeds sum-type enums (entity_type, etc.), so sort paths before
+	   parsing so meta output is deterministic across machines. */
+	Array_Sort(MetaFiles.Ptr, MetaFiles.Count, sizeof(string), Meta_Sort_Paths, NULL);
+	Array_Sort(SourceFiles.Ptr, SourceFiles.Count, sizeof(string), Meta_Sort_Paths, NULL);
     
 	hashmap StructTypeMap = Hashmap_Init((allocator*)Arena, sizeof(meta_struct_type*), sizeof(string), Hash_String, Compare_String);
 	hashmap EnumTypeMap = Hashmap_Init((allocator*)Arena, sizeof(meta_enum_type*), sizeof(string), Hash_String, Compare_String);

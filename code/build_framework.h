@@ -300,6 +300,9 @@ typedef struct build_cmake {
     build_str_list ConfigureArgs;
     build_string ExtraBuildTarget;
     build_string StampFile;
+    /* >0: pass --parallel N. 0: Windows keeps bare --parallel; elsewhere defaults to 2
+       so Unix Makefiles cannot unbounded-fork heavy C++ (slang) and OOM the host. */
+    int Jobs;
 } build_cmake;
 
 build_string Build_Make_Str(const char* Ptr, size_t Size);
@@ -1869,6 +1872,13 @@ build_b32 Build_Git_Submodule_Update(build_context* Ctx, build_string RelPath, b
     return Build_Git_Submodule_Is_Checked_Out(Ctx, RelPath);
 }
 
+static void Build__Cmake_Push_Parallel(build_context* Ctx, build_cmd* Cmd, build_cmake* Cmake) {
+    int Jobs = Cmake->Jobs;
+    if (Jobs <= 0 && Build_Os() != BUILD_OS_WIN32) Jobs = 2;
+    Build_Cmd_Push_Lit(Ctx, Cmd, "--parallel");
+    if (Jobs > 0) Build_Cmd_Push_Fmt(Ctx, Cmd, "%d", Jobs);
+}
+
 build_b32 Build_Cmake(build_context* Ctx, build_cmake* Cmake) {
     if (!Build_Str_Empty(Cmake->StampFile) && !Ctx->Force && Build_Is_File(Cmake->StampFile)) {
         Build_Log("skip cmake (stamp)");
@@ -1892,7 +1902,7 @@ build_b32 Build_Cmake(build_context* Ctx, build_cmake* Cmake) {
         if (!Build_Str_Empty(Cmake->Config)) {
             Build_Cmd_PushV(Ctx, &Cmd, Build_Str_Lit("--config"), Cmake->Config, BUILD_STR_END);
         }
-        Build_Cmd_Push_Lit(Ctx, &Cmd, "--parallel");
+        Build__Cmake_Push_Parallel(Ctx, &Cmd, Cmake);
         int Code = Build_Cmd_Run(Ctx, &Cmd);
         if (Code != 0) { Build_Log_Error(Ctx, "cmake build failed"); return 0; }
     }
@@ -1900,7 +1910,8 @@ build_b32 Build_Cmake(build_context* Ctx, build_cmake* Cmake) {
         build_cmd Cmd = {0};
         Build_Cmd_PushV(Ctx, &Cmd, Build_Str_Lit("cmake"), Build_Str_Lit("--build"), Cmake->BuildDir, BUILD_STR_END);
         if (!Build_Str_Empty(Cmake->Config)) Build_Cmd_PushV(Ctx, &Cmd, Build_Str_Lit("--config"), Cmake->Config, BUILD_STR_END);
-        Build_Cmd_PushV(Ctx, &Cmd, Build_Str_Lit("--parallel"), Build_Str_Lit("--target"), Cmake->ExtraBuildTarget, BUILD_STR_END);
+        Build__Cmake_Push_Parallel(Ctx, &Cmd, Cmake);
+        Build_Cmd_PushV(Ctx, &Cmd, Build_Str_Lit("--target"), Cmake->ExtraBuildTarget, BUILD_STR_END);
         int Code = Build_Cmd_Run(Ctx, &Cmd);
         if (Code != 0) { Build_Log_Error(Ctx, "cmake target failed"); return 0; }
     }

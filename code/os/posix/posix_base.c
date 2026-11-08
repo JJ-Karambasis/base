@@ -7,6 +7,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 
 #include "../../base.h"
 
@@ -111,12 +113,13 @@ function OS_OPEN_FILE_DEFINE(Posix_Open_File) {
     //Copy path to make sure it null terminated
     Path = String_Copy((allocator*)Scratch, Path);
     int FileHandle = open(Path.Ptr, Flags, Permissions);
-    Scratch_Release();
-
     if(FileHandle == -1) {
-        Debug_Log("open failed!");
+        int OpenErrno = errno;
+        Debug_Log("open failed! path=%.*s errno=%d (%s)", (int)Path.Size, Path.Ptr, OpenErrno, strerror(OpenErrno));
+        Scratch_Release();
         return NULL;
     }
+    Scratch_Release();
 
     posix_base* Posix = Posix_Get();
 
@@ -250,7 +253,7 @@ function OS_GET_ALL_FILES_DEFINE(Posix_Get_All_Files) {
 
 function OS_IS_PATH_DEFINE(Posix_Is_File_Path) {
     arena* Scratch = Scratch_Get();
-    if(String_Is_Null_Term(Path)) {
+    if(!String_Is_Null_Term(Path)) {
         Path = String_Copy((allocator*)Scratch, Path);
     }
 
@@ -267,7 +270,7 @@ function OS_IS_PATH_DEFINE(Posix_Is_File_Path) {
 
 function OS_IS_PATH_DEFINE(Posix_Is_Directory_Path) {
     arena* Scratch = Scratch_Get();
-    if(String_Is_Null_Term(Path)) {
+    if(!String_Is_Null_Term(Path)) {
         Path = String_Copy((allocator*)Scratch, Path);
     }
 
@@ -395,10 +398,69 @@ function OS_COPY_FILE_DEFINE(Posix_Copy_File) {
 }
 
 function OS_SANITIZE_PATH_DEFINE(Posix_Sanitize_Path) {
-    (void)Allocator;
-    (void)Path;
-    Not_Implemented;
-    return String_Empty();
+    if (String_Is_Empty(Path)) {
+        return String_Empty();
+    }
+
+    arena* Scratch = Scratch_Get();
+    string PathNT = Path;
+    if (!String_Is_Null_Term(PathNT)) {
+        PathNT = String_Copy((allocator*)Scratch, PathNT);
+    }
+
+    /* Prefer realpath when the path exists (mirrors GetFullPathNameW success path). */
+    char Resolved[PATH_MAX];
+    if (realpath(PathNT.Ptr, Resolved) != NULL) {
+        string Result = String_Copy(Allocator, String_Null_Term(Resolved));
+        Scratch_Release();
+        return Result;
+    }
+
+    /* Fallback for missing paths: make absolute, then collapse "." / ".." components. */
+    string Absolute = PathNT;
+    if (!String_Starts_With_Char(PathNT, '/')) {
+        char Cwd[PATH_MAX];
+        if (!getcwd(Cwd, sizeof(Cwd))) {
+            Scratch_Release();
+            return String_Copy(Allocator, PathNT);
+        }
+        Absolute = String_Directory_Concat((allocator*)Scratch, String_Null_Term(Cwd), PathNT);
+    }
+
+    string_array Parts = String_Split((allocator*)Scratch, Absolute, String_Lit("/"));
+    string Stack[PATH_MAX / 2];
+    size_t StackCount = 0;
+    for (size_t PartIndex = 0; PartIndex < Parts.Count; PartIndex++) {
+        string Part = Parts.Ptr[PartIndex];
+        if (String_Is_Empty(Part) || String_Equals(Part, String_Lit("."))) {
+            continue;
+        }
+        if (String_Equals(Part, String_Lit(".."))) {
+            if (StackCount > 0) StackCount--;
+            continue;
+        }
+        if (StackCount < Array_Count(Stack)) {
+            Stack[StackCount++] = Part;
+        }
+    }
+
+    sstream_writer Writer = SStream_Writer_Begin((allocator*)Scratch);
+    SStream_Writer_Add_Char(&Writer, '/');
+    for (size_t StackIndex = 0; StackIndex < StackCount; StackIndex++) {
+        if (StackIndex > 0) SStream_Writer_Add_Char(&Writer, '/');
+        SStream_Writer_Add(&Writer, Stack[StackIndex]);
+    }
+    string Result = SStream_Writer_Join(&Writer, Allocator, String_Empty());
+    if (String_Is_Empty(Result)) {
+        Result = String_Copy(Allocator, String_Lit("/"));
+    } else {
+        /* Match realpath / GetFullPathNameW: no trailing slash except root. */
+        while (Result.Size > 1 && Result.Ptr[Result.Size - 1] == '/') {
+            Result.Size--;
+        }
+    }
+    Scratch_Release();
+    return Result;
 }
 
 function OS_TLS_CREATE_DEFINE(Posix_TLS_Create) {
@@ -838,8 +900,13 @@ function OS_HOT_RELOAD_HAS_RELOADED_DEFINE(Posix_Hot_Reload_Has_Reloaded) {
 }
 
 function OS_LIBRARY_CREATE_DEFINE(Posix_Library_Create) {
+    if (!String_Is_Null_Term(LibraryPath)) {
+        //TODO: Error logging — callers should pass a null-terminated path
+        return NULL;
+    }
     void* Library = dlopen(LibraryPath.Ptr, RTLD_NOW|RTLD_GLOBAL);
     if(!Library) {
+        Debug_Log("[POSIX] dlopen(%.*s) failed: %s\n", (int)LibraryPath.Size, LibraryPath.Ptr, dlerror());
         return NULL;
     }
 

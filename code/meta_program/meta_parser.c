@@ -108,7 +108,9 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		String_Lit("META_GET_TEMPLATE_TYPE"),
 		String_Lit("META_GET_FUNCTION_RETURN_TYPE"),
 		String_Lit("META_BASE_TYPE"),
-		String_Lit("META_ENTRY_DEFAULT_VALUE")
+		String_Lit("META_ENTRY_DEFAULT_VALUE"),
+		String_Lit("META_COUNT"),
+		String_Lit("META_MAX_TAG")
 	};
 	meta_for_loop_replacement_metadata ForLoopReplacementsMetadata[] = {
 		{ META_FOR_LOOP_REPLACEMENT_ENTRY_NAME, META_FOR_LOOP_SUPPORT_ALL },
@@ -123,7 +125,10 @@ function void Meta_Parser_Init_Globals(arena* Arena) {
 		{ META_FOR_LOOP_REPLACEMENT_GET_TEMPLATE_TYPE, META_FOR_LOOP_SUPPORT_STRUCT },
 		{ META_FOR_LOOP_REPLACEMENT_GET_FUNCTION_RETURN_TYPE, META_FOR_LOOP_SUPPORT_ALL },
 		{ META_FOR_LOOP_REPLACEMENT_BASE_TYPE, META_FOR_LOOP_SUPPORT_ALL },
-		{ META_FOR_LOOP_REPLACEMENT_ENTRY_DEFAULT_VALUE, META_FOR_LOOP_SUPPORT_ALL }
+		{ META_FOR_LOOP_REPLACEMENT_ENTRY_DEFAULT_VALUE, META_FOR_LOOP_SUPPORT_ALL },
+		/* Aggregates resolve a for-routine set; valid inside or outside META_FOR. */
+		{ META_FOR_LOOP_REPLACEMENT_COUNT, META_FOR_LOOP_SUPPORT_ALL },
+		{ META_FOR_LOOP_REPLACEMENT_MAX_TAG, META_FOR_LOOP_SUPPORT_ALL }
 	};
 	Static_Assert(Array_Count(ForLoopReplacementsMetadata) == Array_Count(ForLoopReplacementsStr));
 	for (size_t i = 0; i < Array_Count(ForLoopReplacementsMetadata); i++) {
@@ -1493,6 +1498,9 @@ function string Meta_Parser_Get_Struct_Type(meta_struct_type* Struct, size_t Ind
 }
 
 function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, meta_for_loop_replacement Replacement, meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry, string* OutResult);
+function b32 Meta_Eval_Aggregate_Replacement(meta_parser* Parser, meta_token* Token, meta_for_loop_replacement Replacement,
+											  meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry,
+											  string* OutValue);
 
 function b32 Meta_Read_Replacement_Argument(meta_parser* Parser, meta_replacement_arg* Argument, meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry, string* OutValue) {
 	if (!Argument->Replacement) {
@@ -1777,6 +1785,13 @@ function b32 Meta_Get_Replacement_Value(meta_parser* Parser, meta_token* Token, 
 				ReplacementValue = String_Lit("META_ZERO_INIT");
 			}
 		} break;
+
+		case META_FOR_LOOP_REPLACEMENT_COUNT:
+		case META_FOR_LOOP_REPLACEMENT_MAX_TAG: {
+			if (!Meta_Eval_Aggregate_Replacement(Parser, Token, Replacement, ForLoopStack, ContextIndex, Entry, &ReplacementValue)) {
+				return false;
+			}
+		} break;
         
 		Invalid_Default_Case;
 	}
@@ -1797,29 +1812,38 @@ function b32 Meta_Replace_Next_For_Token(meta_parser* Parser, meta_token_iter* T
 			return false;
 		}
         
-		if (!ForLoopStack || ForLoopStack->Count == 0) {
+		b32 IsAggregate = ReplacementTypeMeta->Replacement == META_FOR_LOOP_REPLACEMENT_COUNT ||
+						  ReplacementTypeMeta->Replacement == META_FOR_LOOP_REPLACEMENT_MAX_TAG;
+
+		if ((!ForLoopStack || ForLoopStack->Count == 0) && !IsAggregate) {
 			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Replacement '%.*s' is not inside a META_FOR", (int)ReplacementName.Size, ReplacementName.Ptr);
 			return false;
 		}
-        
-		size_t ContextIndex = ForLoopStack->Count - 1;
-        
-		size_t StackUpwardOffset = TokenIter->Token->StackUpwardOffset;
-		if (StackUpwardOffset > ContextIndex) {
-			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Replacement '%.*s' stack offset %d is too large. The enclosing META_FOR allows an offset up to %d",
-				(int)ReplacementName.Size, ReplacementName.Ptr, (int)StackUpwardOffset, (int)ContextIndex);
-			return false;
+
+		size_t ContextIndex = 0;
+		meta_for_loop_entry* CurrentEntry = NULL;
+		if (ForLoopStack && ForLoopStack->Count) {
+			ContextIndex = ForLoopStack->Count - 1;
+
+			size_t StackUpwardOffset = TokenIter->Token->StackUpwardOffset;
+			if (StackUpwardOffset > ContextIndex) {
+				Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "Replacement '%.*s' stack offset %d is too large. The enclosing META_FOR allows an offset up to %d",
+					(int)ReplacementName.Size, ReplacementName.Ptr, (int)StackUpwardOffset, (int)ContextIndex);
+				return false;
+			}
+
+			meta_for_loop_context* Context = &ForLoopStack->Stack[ContextIndex - StackUpwardOffset];
+			if (!(ReplacementTypeMeta->SupportFlag & Context->SupportFlag)) {
+				Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "'%.*s' is not valid for %.*s entries",
+					(int)ReplacementName.Size, ReplacementName.Ptr, (int)Context->TypeStr.Size, Context->TypeStr.Ptr);
+				return false;
+			}
+			ContextIndex = ContextIndex - StackUpwardOffset;
+			CurrentEntry = Context->CurrentEntry;
 		}
-        
-		meta_for_loop_context* Context = &ForLoopStack->Stack[ContextIndex - StackUpwardOffset];
-		if (!(ReplacementTypeMeta->SupportFlag & Context->SupportFlag)) {
-			Report_Error(Tokenizer->FilePath, TokenIter->Token->LineNumber, "'%.*s' is not valid for %.*s entries",
-				(int)ReplacementName.Size, ReplacementName.Ptr, (int)Context->TypeStr.Size, Context->TypeStr.Ptr);
-			return false;
-		}
-        
+
 		string ReplacementValue;
-		if (!Meta_Get_Replacement_Value(Parser, TokenIter->Token, ReplacementTypeMeta->Replacement, ForLoopStack, ContextIndex - StackUpwardOffset, Context->CurrentEntry, &ReplacementValue)) {
+		if (!Meta_Get_Replacement_Value(Parser, TokenIter->Token, ReplacementTypeMeta->Replacement, ForLoopStack, ContextIndex, CurrentEntry, &ReplacementValue)) {
 			return false;
 		}
         
@@ -2015,6 +2039,11 @@ function b32 Meta_Flatten_Concrete_Replacement(meta_parser* Parser, meta_token* 
 		string Type = Token->Parameters.First->Value;
 		string TagName = Token->Parameters.First->Next->Value;
 		if (!Meta_Try_Get_Struct_Tag_Value(Parser, Type, TagName, Token->LineNumber, &Value)) {
+			return false;
+		}
+	} else if (ReplacementTypeMeta->Replacement == META_FOR_LOOP_REPLACEMENT_COUNT ||
+			   ReplacementTypeMeta->Replacement == META_FOR_LOOP_REPLACEMENT_MAX_TAG) {
+		if (!Meta_Eval_Aggregate_Replacement(Parser, Token, ReplacementTypeMeta->Replacement, NULL, 0, NULL, &Value)) {
 			return false;
 		}
 	} else {
@@ -2357,8 +2386,22 @@ function meta_token* Meta_Parse_Enum_Entry(meta_parser* Parser, meta_enum_type* 
         
 		size_t ParenStackIndex = 0;
 		while (TokenIter.Token && (TokenIter.Token->Type != ',' && (TokenIter.Token->Type != ')' || ParenStackIndex))) {
-			SStream_Writer_Add(&ValueWriter, TokenIter.Token->Identifier);
-            
+			if (TokenIter.Token->Type == META_TOKEN_TYPE_REPLACEMENT) {
+				meta_for_loop_replacement_metadata* ReplacementTypeMeta;
+				if (!Hashmap_Find(&G_MetaForLoopReplacementsMetadataMap, &TokenIter.Token->Identifier, &ReplacementTypeMeta)) {
+					Report_Error(Parser->Tokenizer->FilePath, TokenIter.Token->LineNumber, "Invalid replacement type '%.*s'",
+						(int)TokenIter.Token->Identifier.Size, TokenIter.Token->Identifier.Ptr);
+					return NULL;
+				}
+				string ReplacementValue = {};
+				if (!Meta_Get_Replacement_Value(Parser, TokenIter.Token, ReplacementTypeMeta->Replacement, NULL, 0, NULL, &ReplacementValue)) {
+					return NULL;
+				}
+				SStream_Writer_Add(&ValueWriter, ReplacementValue);
+			} else {
+				SStream_Writer_Add(&ValueWriter, TokenIter.Token->Identifier);
+			}
+
 			if (TokenIter.Token->Type == '(') {
 				ParenStackIndex++;
 			}
@@ -2371,6 +2414,7 @@ function meta_token* Meta_Parse_Enum_Entry(meta_parser* Parser, meta_enum_type* 
 			Meta_Token_Iter_Move_Next(&TokenIter);
 		}
         
+		/* Leave tiny arithmetic in the value (e.g. "3+1") for the C compiler. */
 		OptionalValue = SStream_Writer_Join(&ValueWriter, (allocator*)Scratch, String_Empty());
 	}
     
@@ -2973,6 +3017,164 @@ function meta_token* Meta_Parse_Parameters(meta_parser* Parser, meta_token* Toke
 	return TokenIter.Token;
 }
 
+function size_t Meta_For_Loop_Entries_Count(meta_for_loop_entries Entries) {
+	size_t Count = 0;
+	for (meta_for_loop_entry* Entry = Entries.First; Entry; Entry = Entry->Next) {
+		Count++;
+	}
+	return Count;
+}
+
+function b32 Meta_Resolve_For_Routine_Entries(meta_parser* Parser, string RoutineName, string_list* Parameters, size_t LineNumber,
+											  meta_for_loop_entries* OutEntries, meta_for_loop_support_flags* OutSupport, string* OutTypeStr) {
+	meta_routine Routine;
+	if (!Hashmap_Find(&G_MetaRoutinesMap, &RoutineName, &Routine)) {
+		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "Unknown for-routine '%.*s'", (int)RoutineName.Size, RoutineName.Ptr);
+		return false;
+	}
+
+	meta_for_loop_entries Entries = { 0 };
+	meta_for_loop_support_flags Support = META_FOR_LOOP_SUPPORT_NONE;
+	string TypeStr = String_Empty();
+
+	switch (Routine) {
+		case META_GET_FUNCTIONS_WITH_TAG: {
+			if (Parameters->Count != 1) {
+				Report_Error(Parser->Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d",
+					(int)RoutineName.Size, RoutineName.Ptr, (int)Parameters->Count);
+				return false;
+			}
+			Support = META_FOR_LOOP_SUPPORT_FUNCTION;
+			TypeStr = String_Lit("function");
+			Entries = Meta_Get_Functions_With_Tag_Routine(Parser->Arena, (meta_function_type**)Parser->FunctionMap.Values,
+														 Parser->FunctionMap.ItemCount, Parameters->First->String);
+			meta_for_loop_entries Imported = Meta_Get_Functions_With_Tag_Routine(Parser->Arena,
+				(meta_function_type**)Parser->ImportedFunctionMap.Values, Parser->ImportedFunctionMap.ItemCount, Parameters->First->String);
+			if (!Entries.First) {
+				Entries = Imported;
+			} else if (Imported.First) {
+				Entries.Last->Next = Imported.First;
+				Entries.Last = Imported.Last;
+			}
+		} break;
+
+		case META_GET_STRUCTS_WITH_TAG: {
+			if (Parameters->Count != 1) {
+				Report_Error(Parser->Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d",
+					(int)RoutineName.Size, RoutineName.Ptr, (int)Parameters->Count);
+				return false;
+			}
+			Support = META_FOR_LOOP_SUPPORT_STRUCT;
+			TypeStr = String_Lit("struct");
+			Entries = Meta_Get_Structs_With_Tag_Routine(Parser->Arena, (meta_struct_type**)Parser->StructInfoMap.Values,
+													   Parser->StructInfoMap.ItemCount, Parameters->First->String);
+		} break;
+
+		case META_GET_STRUCTS_WITH_PARENT: {
+			if (Parameters->Count != 1) {
+				Report_Error(Parser->Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d",
+					(int)RoutineName.Size, RoutineName.Ptr, (int)Parameters->Count);
+				return false;
+			}
+			Support = META_FOR_LOOP_SUPPORT_STRUCT;
+			TypeStr = String_Lit("struct");
+			Entries = Meta_Get_Structs_With_Parent_Routine(Parser->Arena, (meta_struct_type**)Parser->StructInfoMap.Values,
+														  Parser->StructInfoMap.ItemCount, Parameters->First->String);
+		} break;
+
+		Invalid_Default_Case;
+	}
+
+	*OutEntries = Entries;
+	if (OutSupport) *OutSupport = Support;
+	if (OutTypeStr) *OutTypeStr = TypeStr;
+	return true;
+}
+
+function b32 Meta_Eval_Aggregate_Replacement(meta_parser* Parser, meta_token* Token, meta_for_loop_replacement Replacement,
+											  meta_for_loop_context_stack* ForLoopStack, size_t ContextIndex, meta_for_loop_entry* Entry,
+											  string* OutValue) {
+	meta_tokenizer* Tokenizer = Parser->Tokenizer;
+	if (Token->Parameters.Count < 1) {
+		Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected at least 1 parameter, got %d",
+			(int)Token->Identifier.Size, Token->Identifier.Ptr, (int)Token->Parameters.Count);
+		return false;
+	}
+
+	string RoutineName;
+	if (!Meta_Read_Replacement_Argument(Parser, Token->Parameters.First, ForLoopStack, ContextIndex, Entry, &RoutineName)) {
+		return false;
+	}
+
+	size_t RoutineArgCount = Token->Parameters.Count - 1;
+	string TagName = String_Empty();
+	if (Replacement == META_FOR_LOOP_REPLACEMENT_MAX_TAG) {
+		if (Token->Parameters.Count < 2) {
+			Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s expected routine args and a tag name",
+				(int)Token->Identifier.Size, Token->Identifier.Ptr);
+			return false;
+		}
+		RoutineArgCount = Token->Parameters.Count - 2;
+		meta_replacement_arg* TagArg = Token->Parameters.First;
+		for (size_t i = 0; i < Token->Parameters.Count - 1; i++) TagArg = TagArg->Next;
+		if (!Meta_Read_Replacement_Argument(Parser, TagArg, ForLoopStack, ContextIndex, Entry, &TagName)) {
+			return false;
+		}
+	}
+
+	string_list RoutineParams = { 0 };
+	meta_replacement_arg* Arg = Token->Parameters.First->Next;
+	for (size_t i = 0; i < RoutineArgCount; i++) {
+		string Param = {};
+		if (!Meta_Read_Replacement_Argument(Parser, Arg, ForLoopStack, ContextIndex, Entry, &Param)) {
+			return false;
+		}
+		string_entry* EntryStr = Arena_Push_Struct(Parser->Arena, string_entry);
+		EntryStr->String = String_Copy((allocator*)Parser->Arena, Param);
+		SLL_Push_Back(RoutineParams.First, RoutineParams.Last, EntryStr);
+		RoutineParams.Count++;
+		Arg = Arg->Next;
+	}
+
+	meta_for_loop_entries Entries = { 0 };
+	if (!Meta_Resolve_For_Routine_Entries(Parser, RoutineName, &RoutineParams, Token->LineNumber, &Entries, NULL, NULL)) {
+		return false;
+	}
+
+	if (Replacement == META_FOR_LOOP_REPLACEMENT_COUNT) {
+		*OutValue = String_Format((allocator*)Tokenizer->Arena, "%zu", Meta_For_Loop_Entries_Count(Entries));
+		return true;
+	}
+
+	b32 Found = false;
+	s64 MaxValue = 0;
+	for (meta_for_loop_entry* SetEntry = Entries.First; SetEntry; SetEntry = SetEntry->Next) {
+		meta_tag* Tag = Meta_Find_Tag(&SetEntry->Tags, TagName);
+		if (!Tag || !Tag->Values.First || String_Is_Empty(Tag->Values.First->Value)) {
+			Report_Error(Tokenizer->FilePath, Token->LineNumber, "Could not find tag '%.*s' on '%.*s'",
+				(int)TagName.Size, TagName.Ptr, (int)SetEntry->Name.Size, SetEntry->Name.Ptr);
+			return false;
+		}
+		s64 Value = 0;
+		if (!Try_Parse_S64(Tag->Values.First->Value, &Value)) {
+			Report_Error(Tokenizer->FilePath, Token->LineNumber, "Tag '%.*s' on '%.*s' is not an integer ('%.*s')",
+				(int)TagName.Size, TagName.Ptr, (int)SetEntry->Name.Size, SetEntry->Name.Ptr,
+				(int)Tag->Values.First->Value.Size, Tag->Values.First->Value.Ptr);
+			return false;
+		}
+		if (!Found || Value > MaxValue) {
+			MaxValue = Value;
+			Found = true;
+		}
+	}
+	if (!Found) {
+		Report_Error(Tokenizer->FilePath, Token->LineNumber, "%.*s set is empty", (int)Token->Identifier.Size, Token->Identifier.Ptr);
+		return false;
+	}
+	*OutValue = String_Format((allocator*)Tokenizer->Arena, "%lld", (long long)MaxValue);
+	return true;
+}
+
 function meta_token* Meta_Evaluate_Routine(meta_parser* Parser, meta_for_loop_context* Context, meta_routine Routine, meta_token* Token, arena* Scratch) {
 	meta_tokenizer* Tokenizer = Parser->Tokenizer;
 	size_t LineNumber = Token->LineNumber;
@@ -2981,50 +3183,17 @@ function meta_token* Meta_Evaluate_Routine(meta_parser* Parser, meta_for_loop_co
 	string_list Parameters;
 	Token = Meta_Parse_Parameters(Parser, Token->Next, &Parameters, Scratch);
 	if (!Token) return NULL;
-    
-	switch (Routine) {
-		case META_GET_FUNCTIONS_WITH_TAG: {
-			if (Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d", (int)RoutineName.Size, RoutineName.Ptr, (int)Parameters.Count);
-				return NULL;
-			}
-            
-			Context->SupportFlag = META_FOR_LOOP_SUPPORT_FUNCTION;
-			Context->TypeStr = String_Lit("function");
-			Context->Entries = Meta_Get_Functions_With_Tag_Routine(Parser->Arena, (meta_function_type* *)Parser->FunctionMap.Values, Parser->FunctionMap.ItemCount, Parameters.First->String);
-			meta_for_loop_entries ImportedFunctions = Meta_Get_Functions_With_Tag_Routine(Parser->Arena, (meta_function_type* *)Parser->ImportedFunctionMap.Values, Parser->ImportedFunctionMap.ItemCount, Parameters.First->String);
-			if (!Context->Entries.First) {
-				Context->Entries = ImportedFunctions;
-			} else if (ImportedFunctions.First) {
-				Context->Entries.Last->Next = ImportedFunctions.First;
-				Context->Entries.Last = ImportedFunctions.Last;
-			}
-		} break;
 
-		case META_GET_STRUCTS_WITH_TAG: {
-			if (Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d", (int)RoutineName.Size, RoutineName.Ptr, (int)Parameters.Count);
-				return NULL;
-			}
-            
-			Context->SupportFlag = META_FOR_LOOP_SUPPORT_STRUCT;
-			Context->TypeStr = String_Lit("struct");
-			Context->Entries = Meta_Get_Structs_With_Tag_Routine(Parser->Arena, (meta_struct_type* *)Parser->StructInfoMap.Values, Parser->StructInfoMap.ItemCount, Parameters.First->String);
-		} break;
-        
-		case META_GET_STRUCTS_WITH_PARENT: {
-			if (Parameters.Count != 1) {
-				Report_Error(Tokenizer->FilePath, LineNumber, "%.*s expected 1 parameter, got %d", (int)RoutineName.Size, RoutineName.Ptr, (int)Parameters.Count);
-				return NULL;
-			}
-
-			Context->SupportFlag = META_FOR_LOOP_SUPPORT_STRUCT;
-			Context->TypeStr = String_Lit("struct");
-			Context->Entries = Meta_Get_Structs_With_Parent_Routine(Parser->Arena, (meta_struct_type**)Parser->StructInfoMap.Values, Parser->StructInfoMap.ItemCount, Parameters.First->String);
-		} break;
-		Invalid_Default_Case;
+	meta_for_loop_entries Entries = { 0 };
+	meta_for_loop_support_flags Support = META_FOR_LOOP_SUPPORT_NONE;
+	string TypeStr = String_Empty();
+	if (!Meta_Resolve_For_Routine_Entries(Parser, RoutineName, &Parameters, LineNumber, &Entries, &Support, &TypeStr)) {
+		return NULL;
 	}
-    
+	Context->SupportFlag = Support;
+	Context->TypeStr = TypeStr;
+	Context->Entries = Entries;
+	(void)Routine;
 	return Token;
 }
 

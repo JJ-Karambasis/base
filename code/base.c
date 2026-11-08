@@ -2649,6 +2649,7 @@ export_function b32 String_Is_Empty(string String) {
 }
 
 export_function b32 String_Is_Null_Term(string String) {
+    if (!String.Ptr) return false;
     return String.Ptr[String.Size] == 0;
 }
 
