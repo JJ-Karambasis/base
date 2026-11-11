@@ -300,12 +300,19 @@ function META_PARSER_PREDICATE_DEFINE(Meta_Parser_Contains_Tag_Predicate) {
 		Report_Error(Parser->Tokenizer->FilePath, LineNumber, "META_CONTAINS_TAG expected 1 or 2 parameters, got 0");
 		return false;
 	}
-	// Two arguments are a type and a tag on that struct. attachment* checks attachment.
+	// Two arguments are a type and a tag on that struct or enum. attachment* checks attachment.
 	if (Parameters.Count == 2) {
 		string Base = Meta_Strip_One_Pointer(Parameters.First->String);
+		string TagName = Parameters.First->Next->String;
 		meta_struct_type* Struct = NULL;
-		if (!Meta_Parser_Is_Struct(Parser, Base, &Struct)) return false;
-		return Meta_Contains_Tag(&Struct->Tags, Parameters.First->Next->String);
+		if (Meta_Parser_Is_Struct(Parser, Base, &Struct)) {
+			return Meta_Contains_Tag(&Struct->Tags, TagName);
+		}
+		meta_enum_type* Enum = NULL;
+		if (Meta_Parser_Is_Enum(Parser, Base, &Enum)) {
+			return Meta_Contains_Tag(&Enum->Tags, TagName);
+		}
+		return false;
 	}
 
 	if (!Entry) return false;
