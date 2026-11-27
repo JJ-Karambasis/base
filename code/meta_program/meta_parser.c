@@ -1988,12 +1988,12 @@ function b32 Meta_Replacement_Args_Are_Concrete(meta_replacement_arg_list* Argum
 // Replacements inside a META_IF / META_ELIF / META_ELSE body are resolved only
 // after that branch is selected. Flattening them during macro substitution
 // evaluates dead branches, so a missing tag there is a hard error.
-struct meta_macro_branch_tracker {
+typedef struct meta_macro_branch_tracker {
 	b32 PendingBody;
 	size_t BraceDepth;
 	size_t BodyCount;
 	size_t CloseBraceDepth[32];
-};
+} meta_macro_branch_tracker;
 
 function void Meta_Macro_Branch_Tracker_See(meta_macro_branch_tracker* Tracker, meta_token* Token) {
 	if (Token->Type == META_TOKEN_TYPE_IF ||
