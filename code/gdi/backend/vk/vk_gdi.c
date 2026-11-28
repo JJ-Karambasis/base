@@ -802,12 +802,19 @@ function void VK_Delete_Semaphore_Resources(vk_device_context* Context, vk_semap
 	}
 }
 
+function void VK_Delete_Swapchain_Internal_Resources(vk_device_context* Context, vk_swapchain_internal* Swapchain) {
+	if (Swapchain->Handle != VK_NULL_HANDLE) {
+		vkDestroySwapchainKHR(Context->Device, Swapchain->Handle, VK_Get_Allocator());
+		Swapchain->Handle = VK_NULL_HANDLE;
+	}
+}
+
 function void VK_Delete_Swapchain_Resources(vk_device_context* Context, vk_swapchain* Swapchain) {
 	vk_gdi* GDI = (vk_gdi*)Context->Base.GDI;
     
-    if(Swapchain->Locks) {
+    if(Swapchain->AcquireLocks) {
         for (size_t i = 0; i < Context->Frames.Count; i++) {
-            VK_Delete_Semaphore_Resources(Context, &Swapchain->Locks[i]);
+            VK_Delete_Semaphore_Resources(Context, &Swapchain->AcquireLocks[i]);
         }
     }
     
@@ -828,7 +835,7 @@ function void VK_Delete_Swapchain_Resources(vk_device_context* Context, vk_swapc
 		Swapchain->Images = NULL;
 		Swapchain->Textures = NULL;
 		Swapchain->TextureViews = NULL;
-		Swapchain->Locks = NULL;
+		Swapchain->AcquireLocks = NULL;
 	}
     
 	if (Swapchain->Swapchain != VK_NULL_HANDLE) {
@@ -1059,6 +1066,16 @@ function void VK_Semaphore_Add_To_Delete_Queue(vk_device_context* Context, vk_se
 	Memory_Clear(Semaphore, sizeof(vk_semaphore));
 }
 
+function void VK_Swapchain_Internal_Add_To_Delete_Queue(vk_device_context* Context, vk_swapchain_internal* Swapchain) {
+	vk_frame_context* Frame = VK_Lock_Frame(Context);
+	vk_frame_thread_context* ThreadContext = VK_Get_Frame_Thread_Context(Context, Frame);
+	vk_swapchain_internal_delete_queue_entry* Entry = Arena_Push_Struct(ThreadContext->TempArena, vk_swapchain_internal_delete_queue_entry);
+	Entry->Entry = *Swapchain;
+	SLL_Push_Back(ThreadContext->DeleteQueue.Swapchain_InternalDeleteQueue.First, ThreadContext->DeleteQueue.Swapchain_InternalDeleteQueue.Last, Entry);
+	VK_Unlock_Frame(Context);
+	Memory_Clear(Swapchain, sizeof(vk_swapchain_internal));
+}
+
 function VkImageView VK_Create_Image_View(vk_device_context* Context, const VkImageViewCreateInfo* TextureViewInfo);
 function GDI_BACKEND_CREATE_TEXTURE_VIEW_DEFINE(VK_Create_Texture_View);
 function b32 VK_Recreate_Swapchain(vk_device_context* Context, vk_swapchain* Swapchain) {	
@@ -1094,7 +1111,8 @@ function b32 VK_Recreate_Swapchain(vk_device_context* Context, vk_swapchain* Swa
 	};
 	VkResult Status = vkCreateSwapchainKHR(Context->Device, &SwapchainCreateInfo, VK_Get_Allocator(), &Swapchain->Swapchain);
 	if (OldSwapchain != VK_NULL_HANDLE) {
-		vkDestroySwapchainKHR(Context->Device, OldSwapchain, VK_Get_Allocator());
+		vk_swapchain_internal Internal = { .Handle = OldSwapchain };
+		VK_Swapchain_Internal_Add_To_Delete_Queue(Context, &Internal);
 	}
     
 	if (Status != VK_SUCCESS) {
@@ -1146,14 +1164,27 @@ function b32 VK_Recreate_Swapchain(vk_device_context* Context, vk_swapchain* Swa
 	}
     
 	for (size_t i = 0; i < Context->Frames.Count; i++) {
-		if (Swapchain->Locks[i].Handle != VK_NULL_HANDLE) {
-			VK_Semaphore_Add_To_Delete_Queue(Context, &Swapchain->Locks[i]);
-		}
-        
 		VkSemaphoreCreateInfo SemaphoreLockInfo = {
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
 		};
-		VkResult Status = vkCreateSemaphore(Context->Device, &SemaphoreLockInfo, VK_Get_Allocator(), &Swapchain->Locks[i].Handle);
+
+		if (Swapchain->AcquireLocks[i].Handle != VK_NULL_HANDLE) {
+			VK_Semaphore_Add_To_Delete_Queue(Context, &Swapchain->AcquireLocks[i]);
+		}
+        
+		VkResult Status = vkCreateSemaphore(Context->Device, &SemaphoreLockInfo, VK_Get_Allocator(), &Swapchain->AcquireLocks[i].Handle);
+		if (Status != VK_SUCCESS) {
+			GDI_Log_Error("vkCreateSemaphore failed!");
+			return false;
+		}
+
+		//Present wait semaphores stay tied to the old swapchain until re-acquire.
+		vk_frame_context* Frame = Context->Frames.Ptr + i;
+		if (Frame->RenderLock.Handle != VK_NULL_HANDLE) {
+			VK_Semaphore_Add_To_Delete_Queue(Context, &Frame->RenderLock);
+		}
+
+		Status = vkCreateSemaphore(Context->Device, &SemaphoreLockInfo, VK_Get_Allocator(), &Frame->RenderLock.Handle);
 		if (Status != VK_SUCCESS) {
 			GDI_Log_Error("vkCreateSemaphore failed!");
 			return false;
@@ -1300,10 +1331,7 @@ function void VK_Delete_Device_Context(vk_gdi* GDI, vk_device_context* Context, 
         
 		VK_CPU_Buffer_Release(&Frame->ReadbackBuffer);
         
-		if (Frame->RenderLock != VK_NULL_HANDLE) {
-			vkDestroySemaphore(Context->Device, Frame->RenderLock, VK_Get_Allocator());
-			Frame->RenderLock = VK_NULL_HANDLE;
-		}
+		VK_Delete_Semaphore_Resources(Context, &Frame->RenderLock);
         
 		if (Frame->FenceLock) {
 			OS_Mutex_Delete(Frame->FenceLock);
@@ -1678,7 +1706,7 @@ function vk_device_context* VK_Create_Device_Context(vk_gdi* GDI, gdi_device* De
 		VkSemaphoreCreateInfo SemaphoreLockInfo = {
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
 		};
-		Status = vkCreateSemaphore(Context->Device, &SemaphoreLockInfo, VK_Get_Allocator(), &Frame->RenderLock);
+		Status = vkCreateSemaphore(Context->Device, &SemaphoreLockInfo, VK_Get_Allocator(), &Frame->RenderLock.Handle);
 		if (Status != VK_SUCCESS) {
 			GDI_Log_Error("vkCreateSemaphore failed!");
 			return NULL;
@@ -2940,7 +2968,7 @@ function GDI_BACKEND_CREATE_SWAPCHAIN_DEFINE(VK_Create_Swapchain) {
 		Swapchain->Images = (VkImage*)Allocator_Allocate_Memory(Default_Allocator_Get(), AllocationSize);
 		Swapchain->Textures = (gdi_texture*)(Swapchain->Images + Swapchain->ImageCount);
 		Swapchain->TextureViews = (gdi_texture_view*)(Swapchain->Textures + Swapchain->ImageCount);
-		Swapchain->Locks = (vk_semaphore*)(Swapchain->TextureViews + Swapchain->ImageCount);
+		Swapchain->AcquireLocks = (vk_semaphore*)(Swapchain->TextureViews + Swapchain->ImageCount);
         
 		arena* Scratch = Scratch_Get();
         
@@ -3000,7 +3028,7 @@ function GDI_BACKEND_GET_SWAPCHAIN_VIEW_DEFINE(VK_Get_Swapchain_View) {
 		if (Swapchain->ImageIndex == -1) {
 			vk_frame_context* Frame = VK_Lock_Frame(Context);
 			VkResult Status = vkAcquireNextImageKHR(Context->Device, Swapchain->Swapchain, UINT64_MAX,
-													Swapchain->Locks[Frame->Index].Handle, VK_NULL_HANDLE, (u32*)&Swapchain->ImageIndex);
+													Swapchain->AcquireLocks[Frame->Index].Handle, VK_NULL_HANDLE, (u32*)&Swapchain->ImageIndex);
 			VK_Unlock_Frame(Context);
             
 			if (Status == VK_ERROR_OUT_OF_DATE_KHR || Status == VK_SUBOPTIMAL_KHR) {
@@ -3008,7 +3036,7 @@ function GDI_BACKEND_GET_SWAPCHAIN_VIEW_DEFINE(VK_Get_Swapchain_View) {
                 
 				Frame = VK_Lock_Frame(Context);
 				Status = vkAcquireNextImageKHR(Context->Device, Swapchain->Swapchain, UINT64_MAX,
-											   Swapchain->Locks[Frame->Index].Handle, VK_NULL_HANDLE, (u32*)&Swapchain->ImageIndex);
+											   Swapchain->AcquireLocks[Frame->Index].Handle, VK_NULL_HANDLE, (u32*)&Swapchain->ImageIndex);
 				VK_Unlock_Frame(Context);
 			}
             
@@ -4030,7 +4058,7 @@ function b32 VK_Render_Internal(vk_device_context* Context, const gdi_swapchain_
 			vk_swapchain* Swapchain = VK_Swapchain_Pool_Get(&Context->ResourcePool, Swapchains->Ptr[i]);
 			VkSemaphoreSubmitInfoKHR WaitInfo = {
 				.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR,
-				.semaphore = Swapchain->Locks[FrameContext->Index].Handle,
+				.semaphore = Swapchain->AcquireLocks[FrameContext->Index].Handle,
 				.stageMask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
 			};
             
@@ -4634,7 +4662,7 @@ function b32 VK_Render_Internal(vk_device_context* Context, const gdi_swapchain_
 		if(Swapchains->Count > 0) {
 			VkSemaphoreSubmitInfoKHR RenderLockSemaphoreInfo = {
 				.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR,
-				.semaphore = FrameContext->RenderLock,
+				.semaphore = FrameContext->RenderLock.Handle,
 				.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR
 			};
 			Dynamic_VK_Semaphore_Submit_Info_Array_Add(&Signals, RenderLockSemaphoreInfo);
@@ -4659,7 +4687,7 @@ function b32 VK_Render_Internal(vk_device_context* Context, const gdi_swapchain_
 		}
         
 		if (Swapchains->Count) {
-			VkSemaphore WaitSemaphores[] = { FrameContext->RenderLock };
+			VkSemaphore WaitSemaphores[] = { FrameContext->RenderLock.Handle };
 			VkPresentInfoKHR PresentInfo = {
 				.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
 				.waitSemaphoreCount = Array_Count(WaitSemaphores),

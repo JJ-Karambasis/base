@@ -16,6 +16,10 @@ typedef struct {
 } atomic_u32;
 
 typedef struct {
+	atomic_int_least64_t Internal;
+} atomic_s64;
+
+typedef struct {
 	atomic_uint_least64_t Internal;  
 } atomic_u64;
 

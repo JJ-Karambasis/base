@@ -14,8 +14,12 @@ typedef struct {
 } atomic_s32;
 
 typedef struct {
-	std::atomic<u32>Internal;  
+	std::atomic<u32> Internal;  
 } atomic_u32;
+
+typedef struct {
+	std::atomic<s64> Internal;
+} atomic_s64;
 
 typedef struct {
 	std::atomic<u64> Internal;  

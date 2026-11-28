@@ -169,7 +169,7 @@ typedef struct {
 	VkImage* 	   	   Images;
 	gdi_texture*    	   Textures;
 	gdi_texture_view*    	   TextureViews;
-	vk_semaphore* 	   Locks;
+	vk_semaphore* 	   AcquireLocks;
 	VkSurfaceFormatKHR SurfaceFormat;
 	gdi_format 		   Format;
 	v2i 			   Dim;
@@ -258,6 +258,21 @@ typedef struct {
 	vk_semaphore_delete_queue_entry* Last;
 } vk_semaphore_delete_queue;
 
+typedef struct {
+	VkSwapchainKHR Handle;
+} vk_swapchain_internal;
+
+typedef struct vk_swapchain_internal_delete_queue_entry vk_swapchain_internal_delete_queue_entry;
+struct vk_swapchain_internal_delete_queue_entry {
+	vk_swapchain_internal 					 Entry;
+	vk_swapchain_internal_delete_queue_entry* Next;
+};
+
+typedef struct {
+	vk_swapchain_internal_delete_queue_entry* First;
+	vk_swapchain_internal_delete_queue_entry* Last;
+} vk_swapchain_internal_delete_queue;
+
 Meta()
 typedef struct  {
 	vk_texture_delete_queue 		  TextureDeleteQueue Tags(name: Texture);
@@ -269,6 +284,7 @@ typedef struct  {
 	vk_shader_delete_queue 			  ShaderDeleteQueue Tags(name: Shader);
 	vk_swapchain_delete_queue 		  SwapchainDeleteQueue Tags(name: Swapchain);
 	vk_semaphore_delete_queue 		  SemaphoreDeleteQueue Tags(name: Semaphore);
+	vk_swapchain_internal_delete_queue Swapchain_InternalDeleteQueue Tags(name: Swapchain_Internal);
 	vk_query_pool_delete_queue 		  Query_PoolDeleteQueue Tags(name: Query_Pool);
 } vk_delete_queue;
 
@@ -316,7 +332,7 @@ struct vk_frame_context {
 	atomic_ptr 		TopThread;
 	VkFence 		Fence;
 	os_mutex*       FenceLock;
-	VkSemaphore     RenderLock;
+	vk_semaphore    RenderLock;
 	VkCommandPool   CmdPool;
 	VkCommandPool   ComputeCmdPool;
 	vk_cpu_buffer 	ReadbackBuffer;
